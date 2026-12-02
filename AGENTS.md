@@ -19,15 +19,23 @@ Homebrew system library.
 - Every send requires a caller-supplied UUID request ID.
 - Hold the actor queue and cross-process file lock for the entire transaction,
   including database confirmation.
-- Never launch KakaoTalk, raise/order a window, move the cursor, or post global
-  keyboard/mouse input. Never add `--foreground`.
-- Never activate KakaoTalk or navigate its chat list. The exact target room must
-  already be open and its separate room window must remain open continuously
-  while background send capability is needed. This is not a one-time setup:
-  closing the room or restarting KakaoTalk requires reopening it before the next
-  send. `OpenRoomBinding.swift` inspects only the running process and direct
-  room-window set; a closed room returns `needs_user_open` before any message
-  bytes are reserved or composed.
+- Never launch or activate KakaoTalk, raise/order a window, show a menu, move
+  the cursor, or post mouse or global input. Never add `--foreground`.
+- `send` never navigates KakaoTalk's chat list. It binds one already-open
+  exact room: `OpenRoomBinding.swift` inspects only the running process and
+  direct room-window set, and a closed room returns `needs_user_open` before
+  any message bytes are reserved or composed.
+- A closed room is opened only by the explicit opener (`kakaocli open`, or
+  `send --open-if-needed`), and only in the background (owner decision
+  2026-12-02: nothing may come to the foreground).
+  `BackgroundRoomOpener.swift` is the only source allowed to press the
+  Window > Chats menu item, set Accessibility focus and row selection, hide
+  or place windows, and deliver the one Return key to the KakaoTalk process.
+  It receives no message bytes, refuses while KakaoTalk is the application in
+  use, and verifies the exact row before and the exact room after the key.
+  Never add another navigation path, never call the opener from the delivery
+  code, and never use a row's context menu (`AXShowMenu`): the menu is drawn
+  on screen even for a hidden application and can take a stray click.
 - Permit multiple open rooms only when every non-main window has the strict room
   fingerprint and stable composer. Require exactly one target-title room and an
   empty target composer. Reuse leaves unrelated drafts unchanged. The target
@@ -43,7 +51,7 @@ Homebrew system library.
   identity. Bind directly to exactly one strict exact-title room and reverify
   that same window, composer, body, foreground application, and Send control
   before invocation. Never use a list row as destination evidence for sending.
-- The normal sender must never activate, mutate Accessibility focus/selection,
+- The sender (`SafeKakaoSender.swift`) must never activate, mutate Accessibility focus/selection,
   or create/post keyboard or mouse events. Invoke only one exact enabled
   Send/전송 AXPress control from the prepared verified target room.
 - Already-open-room binding occurs under the same actor and cross-process lock
@@ -60,11 +68,13 @@ Homebrew system library.
   ID may only reconcile the database and must never repeat the UI action. A
   Kakao log ID may be claimed by at most one request ID. Never reuse a request
   ID with different content.
-- Live tests are self-chat only. Never send a test to another person's room.
+- Live tests are self-chat only. Never send a test to, or run an exploratory
+  UI probe against, another person's room.
 
 `Tests/KakaoCoreTests/SafetySourceGuardTests.swift` prohibits activation,
-row-menu opening, focus/selection mutation, keyboard/global input, raising,
-cursor movement, and delivery capability in the open-room binder.
+menus, raising, cursor movement and mouse/global input everywhere, confines
+focus/selection mutation and the Return key to the background opener, and
+prohibits delivery capability in the opener and the open-room binder.
 
 ## Archive and service
 

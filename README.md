@@ -4,15 +4,13 @@
 KakaoTalk history access, fail-closed sending, allowlisted archiving, and an
 optional persistent Unix-socket service.
 
-It is not a Kakao network API. KakaoTalk must already be running. If the exact
-target room is already open, it can be reused whether the main Chats window is
-rendered or hidden. The program never launches KakaoTalk, raises a window,
-moves the cursor, activates an app, navigates the chat list, or posts global
-input. When the exact room is closed, it returns `needs_user_open` before
-reserving the request or composing. This is an ongoing send precondition, not
-a one-time setup step: open that room manually and keep its separate room
-window open for as long as background sending must remain available. If the
-window is closed or KakaoTalk restarts, reopen the room before the next send.
+It is not a Kakao network API. KakaoTalk must already be running. The program
+never launches KakaoTalk, brings it to the front, raises a window, shows a
+menu, moves the cursor, or posts mouse or global input. If the exact target
+room is already open it is reused in place. When the exact room is closed,
+plain `send` returns `needs_user_open` before reserving the request or
+composing; `kakaocli open` or `send --open-if-needed` opens that one room in
+the background first (see "Opening a closed room").
 
 ## Requirements
 
@@ -54,6 +52,8 @@ required and durably prevents a retry from duplicating an uncertain result.
 
 ```bash
 kakaocli chats --search "Dr. Jo" --json
+kakaocli open --chat-id 123456 --json   # opens the exact room in the background
+kakaocli close --chat-id 123456 --unhide # closes it again, shows a hidden KakaoTalk
 kakaocli warmup --chat-id 123456 --json # verifies the room is already open
 kakaocli warmup --self --json           # verifies self-chat is already open
 printf '%s' 'Approved message' | \
@@ -104,11 +104,42 @@ verification.
 cross-process lock before it snapshots the database high-water mark or reserves
 the request ID.
 
+### Opening a closed room
+
+`open` (and `send --open-if-needed`) opens a closed room without KakaoTalk
+ever coming to the front. `BackgroundRoomOpener.swift`:
+
+1. recreates the Chats window through KakaoTalk's own Window menu item when it
+   is closed,
+2. selects the exact database-resolved chat row through Accessibility and
+   proves that row is KakaoTalk's only keyboard target (main window focused,
+   Chats list focused, exactly one selected row with the exact name),
+3. delivers one Return key to the KakaoTalk process, and
+4. verifies the one new exact-title room window.
+
+When no KakaoTalk window is actually drawn (none on screen, or every one
+completely covered by other windows), it is hidden as soon as a window is
+created, so the room is never drawn; reading, composing, the Send control and
+closing all work on a hidden application. Windows that must be visible for
+the Return step sit at the screen corner and are put back afterwards. `open`
+then reports `hid_application=true`; `kakaocli close --chat-id ID --unhide`
+closes the room and shows KakaoTalk again. Only when a KakaoTalk window is
+visibly exposed does the room open in place, behind the window in use, with
+nothing hidden.
+
+The opener carries no message bytes, reuses an already-open room without
+touching KakaoTalk, and fails while KakaoTalk is the application in use, the
+exact row is not in the Chats list, or any other KakaoTalk window is not a
+verified room. It never shows a row's context menu: that menu is drawn on
+screen even for a hidden application. `send --open-if-needed` closes the room
+it opened once the send is finished and its composer is empty. Plain `send`
+never opens a room.
+
 `warmup` is retained as a compatibility command but now only verifies that the
 exact room is already open and bindable; it never opens a room. The room remains
 reusable only while KakaoTalk keeps that separate window open. Keeping the room
 open is a continuous prerequisite, not a one-time initialization. After the
-room closes or KakaoTalk restarts, reopen it manually before the next delivery.
+room closes or KakaoTalk restarts, reopen it (`kakaocli open`) before the next delivery.
 Immediately after a delivery, an empty target composer gets a bounded five-second read-only
 settle window for KakaoTalk's transient controls; actual drafts and identity
 changes still fail closed. There is no `--foreground` mode.

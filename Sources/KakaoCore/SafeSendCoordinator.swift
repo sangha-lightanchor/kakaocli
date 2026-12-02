@@ -6,6 +6,7 @@ public final class SafeSendCoordinator: @unchecked Sendable {
     private let state: SendStateStoring
     private let ui: KakaoSendUI
     private let roomPreparer: KakaoRoomPreparing?
+    private let roomOpener: KakaoRoomOpening?
     private let transactionLock: SendTransactionLocking
     private let confirmationAttempts: Int
     private let confirmationDelay: TimeInterval
@@ -15,6 +16,7 @@ public final class SafeSendCoordinator: @unchecked Sendable {
         state: SendStateStoring,
         ui: KakaoSendUI,
         roomPreparer: KakaoRoomPreparing? = nil,
+        roomOpener: KakaoRoomOpening? = nil,
         transactionLock: SendTransactionLocking,
         confirmationAttempts: Int = 120,
         confirmationDelay: TimeInterval = 0.1
@@ -25,6 +27,9 @@ public final class SafeSendCoordinator: @unchecked Sendable {
         // Existing callers that pass a dual-purpose transport keep automatic
         // already-open-room binding without adopting a new initializer argument.
         self.roomPreparer = roomPreparer ?? (ui as? KakaoRoomPreparing)
+        // Opening is never implied: only an explicit opener can activate or
+        // navigate KakaoTalk, and only through `open(_:)`.
+        self.roomOpener = roomOpener
         self.transactionLock = transactionLock
         self.confirmationAttempts = max(1, confirmationAttempts)
         self.confirmationDelay = max(0, confirmationDelay)
@@ -208,6 +213,83 @@ public final class SafeSendCoordinator: @unchecked Sendable {
         } catch {
             throw KakaoClientError.uiPrecondition(
                 "Room binding failed before any message was composed or sent"
+            )
+        }
+    }
+
+    /// Explicitly open one exact room so a later `send` can bind it. This is
+    /// the only path that may navigate KakaoTalk, and it never activates it;
+    /// it receives no message bytes, reserves no request, and never invokes a
+    /// Send control.
+    public func open(_ destination: SendDestination) throws -> RoomWarmupReceipt {
+        try transactionLock.lock()
+        defer { transactionLock.unlock() }
+
+        let chat = try resolveVerifiedChat(destination)
+        guard let roomOpener else {
+            throw KakaoClientError.uiPrecondition("This client has no room-opening transport")
+        }
+        return try mappingOpenErrors {
+            // An already-open room needs no opener: the inspection-only
+            // binding proves it without touching KakaoTalk.
+            var outcome = RoomOpenOutcome(status: .alreadyOpen)
+            do {
+                if let roomPreparer {
+                    _ = try roomPreparer.prepare(chat: chat)
+                } else {
+                    outcome = try roomOpener.open(chat: chat)
+                }
+            } catch SendUIError.needsUserOpen {
+                outcome = try roomOpener.open(chat: chat)
+            }
+            let current = try resolveVerifiedChat(destination)
+            guard hasSameUIIdentity(current, chat) else {
+                throw KakaoClientError.uiPrecondition(
+                    "The destination database identity changed during room opening"
+                )
+            }
+            return RoomWarmupReceipt(
+                chatID: current.id,
+                status: outcome.status,
+                hidApplication: outcome.hidApplication
+            )
+        }
+    }
+
+    /// Undo what `open` left behind. Closing is limited to the one exact,
+    /// empty room window; no message bytes are involved.
+    public func finishOpen(
+        _ destination: SendDestination,
+        closeRoom: Bool,
+        unhide: Bool
+    ) throws {
+        try transactionLock.lock()
+        defer { transactionLock.unlock() }
+
+        let chat = try resolveVerifiedChat(destination)
+        guard let roomOpener else {
+            throw KakaoClientError.uiPrecondition("This client has no room-opening transport")
+        }
+        try mappingOpenErrors {
+            try roomOpener.finish(chat: chat, closeRoom: closeRoom, unhide: unhide)
+        }
+    }
+
+    private func mappingOpenErrors<T>(_ body: () throws -> T) throws -> T {
+        do {
+            return try body()
+        } catch let error as SendUIError {
+            switch error {
+            case .needsUserOpen(let message):
+                throw KakaoClientError.needsUserOpen(message)
+            case .preconditionFailed, .outcomeUnknown:
+                throw KakaoClientError.uiPrecondition(error.description)
+            }
+        } catch let error as KakaoClientError {
+            throw error
+        } catch {
+            throw KakaoClientError.uiPrecondition(
+                "Room opening failed before any message was composed or sent"
             )
         }
     }

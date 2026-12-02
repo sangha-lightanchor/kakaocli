@@ -29,6 +29,30 @@ public protocol KakaoRoomPreparing: AnyObject, Sendable {
     func prepare(chat: Chat) throws -> RoomWarmupStatus
 }
 
+public struct RoomOpenOutcome: Sendable, Equatable {
+    public let status: RoomWarmupStatus
+    /// The opener hid KakaoTalk and left it hidden so the room is never
+    /// drawn. `finish` shows it again.
+    public let hidApplication: Bool
+
+    public init(status: RoomWarmupStatus, hidApplication: Bool = false) {
+        self.status = status
+        self.hidApplication = hidApplication
+    }
+}
+
+public protocol KakaoRoomOpening: AnyObject, Sendable {
+    /// Open one exact database-resolved room in its own window without
+    /// composing or invoking a Send control, and without ever activating
+    /// KakaoTalk. Safe to repeat after failure: no message bytes ever reach
+    /// this phase.
+    func open(chat: Chat) throws -> RoomOpenOutcome
+
+    /// Undo what `open` left behind: close the exact (empty) room window
+    /// and/or show a KakaoTalk that `open` hid.
+    func finish(chat: Chat, closeRoom: Bool, unhide: Bool) throws
+}
+
 protocol KakaoIdentityRecheckingSendUI: AnyObject {
     func submit(
         chat: Chat,
@@ -202,12 +226,56 @@ enum CompositionWindowValidator {
                 kAXImageRole as String,
                 kAXStaticTextRole as String,
             ].sorted()
+        // KakaoTalk 26.10 group room: profile, title, search, voice call,
+        // video call and menu chrome, a member-count button, and an optional
+        // update badge image.
+        let groupCallExpected = [
+            CompositionElementEvidence(role: kAXScrollAreaRole as String, identifier: "_NS:32"),
+            CompositionElementEvidence(role: kAXButtonRole as String, identifier: "_NS:171"),
+            CompositionElementEvidence(role: kAXStaticTextRole as String, identifier: "_NS:151"),
+            CompositionElementEvidence(role: kAXButtonRole as String, identifier: "_NS:10"),
+            CompositionElementEvidence(role: kAXButtonRole as String, identifier: "_NS:31"),
+            CompositionElementEvidence(role: kAXButtonRole as String, identifier: "_NS:44"),
+            CompositionElementEvidence(role: kAXButtonRole as String, identifier: "_NS:83"),
+            CompositionElementEvidence(role: kAXSliderRole as String, identifier: "_NS:189"),
+            CompositionElementEvidence(role: kAXScrollAreaRole as String, identifier: "_NS:47"),
+        ]
         let legacyLayout = hasExactIdentifiedSet(legacyExpected)
             && evidence.identifierlessButtonCount == 9
             && evidence.emptyIdentifierlessButtonCount == 8
             && evidence.anonymousLeafRoles.isEmpty
-        guard evidence.directChildCount == 18 else { return false }
-        return (currentLayout || legacyLayout)
+        // KakaoTalk 26.10 self-chat room: archive button instead of the call
+        // buttons, no member-count button and no Send menu.
+        let selfChatExpected = [
+            CompositionElementEvidence(role: kAXScrollAreaRole as String, identifier: "_NS:32"),
+            CompositionElementEvidence(role: kAXButtonRole as String, identifier: "_NS:171"),
+            CompositionElementEvidence(role: kAXStaticTextRole as String, identifier: "_NS:151"),
+            CompositionElementEvidence(role: kAXButtonRole as String, identifier: "_NS:10"),
+            CompositionElementEvidence(role: kAXButtonRole as String, identifier: "_NS:57"),
+            CompositionElementEvidence(role: kAXButtonRole as String, identifier: "_NS:83"),
+            CompositionElementEvidence(role: kAXSliderRole as String, identifier: "_NS:189"),
+            CompositionElementEvidence(role: kAXScrollAreaRole as String, identifier: "_NS:47"),
+        ]
+        let badgeOnly = evidence.anonymousLeafRoles.isEmpty
+            || evidence.anonymousLeafRoles == [kAXImageRole as String]
+        let groupCallLayout = hasExactIdentifiedSet(groupCallExpected)
+            && evidence.identifierlessButtonCount == 9
+            && evidence.emptyIdentifierlessButtonCount == 8
+            && badgeOnly
+        let selfChatLayout = hasExactIdentifiedSet(selfChatExpected)
+            && evidence.identifierlessButtonCount == 7
+            && evidence.emptyIdentifierlessButtonCount == 6
+            && badgeOnly
+        let expectedDirectChildCount: Int
+        if groupCallLayout {
+            expectedDirectChildCount = 18 + evidence.anonymousLeafRoles.count
+        } else if selfChatLayout {
+            expectedDirectChildCount = 15 + evidence.anonymousLeafRoles.count
+        } else {
+            expectedDirectChildCount = 18
+        }
+        guard evidence.directChildCount == expectedDirectChildCount else { return false }
+        return (currentLayout || legacyLayout || groupCallLayout || selfChatLayout)
             && evidence.anonymousNonLeafCount == 0
             && evidence.fixedLeavesAreEmpty
             && evidence.sliderHasOneAnonymousLeafValueIndicator

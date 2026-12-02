@@ -16,14 +16,17 @@ swift test
 swift build -c release
 git diff --check
 
-warmup_source='Sources/KakaoCore/Automation/ForegroundRoomWarmup.swift'
+opener_source='Sources/KakaoCore/Automation/BackgroundRoomOpener.swift'
 
+# Nothing may ever activate KakaoTalk, raise a window, show a menu, move the
+# pointer, or post a mouse event.
 if rg -n --fixed-strings --glob '*.swift' \
   -e 'activateIgnoringOtherApps' \
   -e 'activateAllWindows' \
+  -e '.activate(' \
+  -e 'kAXShowMenuAction' \
+  -e 'kAXCancelAction' \
   -e 'kAXRaiseAction' \
-  -e 'kAXMainAttribute' \
-  -e 'kAXFocusedWindowAttribute' \
   -e 'makeKeyAndOrderFront' \
   -e 'orderFront' \
   -e 'orderFrontRegardless' \
@@ -49,10 +52,6 @@ if rg -n --fixed-strings --glob '*.swift' \
   -e 'CGPostKeyboardEvent(' \
   -e 'CGPostMouseEvent(' \
   -e 'AXUIElementPostKeyboardEvent(' \
-  -e 'CGEvent(' \
-  -e 'postToPid(' \
-  -e 'kAXFocusedAttribute' \
-  -e 'kAXSelectedRowsAttribute' \
   -e '.post(tap:' \
   -e 'mouseEventSource:' \
   -e '--foreground' Sources; then
@@ -60,44 +59,47 @@ if rg -n --fixed-strings --glob '*.swift' \
   exit 1
 fi
 
-foreground_sources=(${(f)"$(rg -l --fixed-strings --glob '*.swift' \
-  -e '.activate(' Sources)"})
-for foreground_source in "${foreground_sources[@]}"; do
-  if [[ "$foreground_source" != "$warmup_source" ]]; then
-    print -u2 "foreground warm-up primitive escaped into $foreground_source"
+# Keyboard delivery, focus, selection, and generic attribute mutation belong
+# to the background opener alone.
+opener_only_sources=(${(f)"$(rg -l --fixed-strings --glob '*.swift' \
+  -e 'kAXMainAttribute' \
+  -e 'kAXFocusedWindowAttribute' \
+  -e 'kAXFocusedAttribute' \
+  -e 'kAXSelectedRowsAttribute' \
+  -e 'CGEvent(' \
+  -e 'postToPid(' \
+  -e 'keyboardEventSource:' \
+  -e 'AXHelpers.setAttribute(' Sources)"})
+for opener_only_source in "${opener_only_sources[@]}"; do
+  if [[ "$opener_only_source" != "$opener_source" ]]; then
+    print -u2 "room-opening primitive escaped into $opener_only_source"
     exit 1
   fi
 done
-for warmup_guard in \
-  'kakao.application.activate(options: [])' \
-  'prior.application.activate(options: [])' \
-  'AXHelpers.perform(rowCell, kAXShowMenuAction as String)' \
-  'AXHelpers.perform(openItem, kAXPressAction as String)' \
-  'baseline.rooms.allSatisfy({ room in' \
-  'AXHelpers.isCleanCompositionRoom(room.window, composer: room.composer)' \
-  'verifyOpenedRoomAfterRestoration(' \
-  'activationAttempts < 3' \
-  'bundle.localizedString(' \
-  'ChatTab_Rightclick_GoChatRoom'; do
-  if ! rg -q --fixed-strings "$warmup_guard" "$warmup_source"; then
-    print -u2 "foreground warm-up guard is missing: $warmup_guard"
+for opener_guard in \
+  'guard !kakao.isActive, foreground != kakao.processIdentifier' \
+  'AXHelpers.perform(chatsItem, kAXPressAction as String)' \
+  'AXHelpers.perform(button, kAXPressAction as String)' \
+  'AXHelpers.subrole(button) == kAXCloseButtonSubrole as String' \
+  'private static let returnKey: CGKeyCode = 36' \
+  'keyDown.postToPid(session.processID)' \
+  'keyUp.postToPid(session.processID)' \
+  'BackgroundRoomOpenValidator.canEnterRow(' \
+  'BackgroundRoomOpenValidator.isExactOpenedRoom(evidence)' \
+  'AXHelpers.chatListResolution(in: mainWindow)' \
+  'AXHelpers.matchingRows(in: table, chat: chat)' \
+  'AXHelpers.value(composers[0])?.isEmpty == true'; do
+  if ! rg -q --fixed-strings "$opener_guard" "$opener_source"; then
+    print -u2 "background opener guard is missing: $opener_guard"
     exit 1
   fi
 done
-if rg -n --fixed-strings 'for localization in bundle.localizations' "$warmup_source"; then
-  print -u2 'warm-up accepts inactive localization menu titles'
-  exit 1
-fi
-if [[ "$(rg -o --fixed-strings 'restore(prior: prior, from: kakao)' "$warmup_source" | wc -l | tr -d ' ')" != 2 ]]; then
-  print -u2 'warm-up must restore before and after asynchronous room-open verification'
-  exit 1
-fi
-if [[ "$(rg -o --fixed-strings '.activate(' "$warmup_source" | wc -l | tr -d ' ')" != 2 ]] || \
-   [[ "$(rg -o --fixed-strings 'AXHelpers.perform(' "$warmup_source" | wc -l | tr -d ' ')" != 3 ]] || \
-   [[ "$(rg -o --fixed-strings 'kAXShowMenuAction' "$warmup_source" | wc -l | tr -d ' ')" != 2 ]] || \
-   [[ "$(rg -o --fixed-strings 'kAXPressAction' "$warmup_source" | wc -l | tr -d ' ')" != 2 ]] || \
-   [[ "$(rg -o --fixed-strings 'kAXCancelAction' "$warmup_source" | wc -l | tr -d ' ')" != 2 ]]; then
-  print -u2 'foreground warm-up capability counts changed'
+if [[ "$(rg -o --fixed-strings 'AXHelpers.perform(' "$opener_source" | wc -l | tr -d ' ')" != 2 ]] || \
+   [[ "$(rg -o --fixed-strings 'kAXPressAction' "$opener_source" | wc -l | tr -d ' ')" != 2 ]] || \
+   [[ "$(rg -o --fixed-strings 'CGEvent(' "$opener_source" | wc -l | tr -d ' ')" != 2 ]] || \
+   [[ "$(rg -o --fixed-strings 'postToPid(' "$opener_source" | wc -l | tr -d ' ')" != 2 ]] || \
+   [[ "$(rg -o --fixed-strings 'virtualKey: Self.returnKey' "$opener_source" | wc -l | tr -d ' ')" != 2 ]]; then
+  print -u2 'background opener capability counts changed'
   exit 1
 fi
 if rg -n --fixed-strings \
@@ -107,12 +109,10 @@ if rg -n --fixed-strings \
   -e 'kAXValueAttribute' \
   -e 'sendControlCandidates' \
   -e 'SendRequest' \
-  -e 'CGEvent' \
-  -e 'postToPid' \
   -e 'keyboardSetUnicodeString' \
   -e 'setIntegerValueField' \
-  -e '.flags' "$warmup_source"; then
-  print -u2 'foreground warm-up contains a delivery capability'
+  -e '.flags' "$opener_source"; then
+  print -u2 'background opener contains a delivery capability'
   exit 1
 fi
 
@@ -142,7 +142,8 @@ if rg -n --fixed-strings 'AXHelpers.value(snapshot.composer)' "$sender_source"; 
   exit 1
 fi
 for composition_guard in \
-  'fixedLeaves.count == 5' \
+  'groupCallFixedIdentifiers' \
+  'fixedLeavesAreEmpty' \
   'sliderIsClean' \
   'nestedButtonIsClean' \
   'composerChild.map({ CFEqual($0, composer) }) == true'; do
@@ -152,7 +153,7 @@ for composition_guard in \
   fi
 done
 for validator_guard in \
-  'guard evidence.directChildCount == 18' \
+  'guard evidence.directChildCount == expectedDirectChildCount' \
   'evidence.identifierlessButtonCount == 8' \
   'evidence.emptyIdentifierlessButtonCount == 7' \
   'evidence.anonymousNonLeafCount == 0' \
@@ -166,7 +167,8 @@ for validator_guard in \
 done
 for composer_identifier in \
   '_NS:29' '_NS:164' '_NS:144' '_NS:10' '_NS:54' \
-  '_NS:78' '_NS:182' '_NS:47'; do
+  '_NS:78' '_NS:182' '_NS:47' \
+  '_NS:32' '_NS:171' '_NS:151' '_NS:31' '_NS:44' '_NS:57' '_NS:83' '_NS:189'; do
   if ! rg -q --fixed-strings "$composer_identifier" "$sender_source"; then
     print -u2 "clean-composer identifier is missing: $composer_identifier"
     exit 1
@@ -207,8 +209,8 @@ if [[ "$(rg -o --fixed-strings 'AXUIElementPerformAction(' Sources --glob '*.swi
   print -u2 'direct Accessibility mutation escaped the helper boundary'
   exit 1
 fi
-if [[ "$(rg -o --fixed-strings 'AXHelpers.perform(' Sources --glob '*.swift' | wc -l | tr -d ' ')" != 4 ]] || \
-   [[ "$(rg -o --fixed-strings 'AXHelpers.perform(' "$warmup_source" | wc -l | tr -d ' ')" != 3 ]] || \
+if [[ "$(rg -o --fixed-strings 'AXHelpers.perform(' Sources --glob '*.swift' | wc -l | tr -d ' ')" != 3 ]] || \
+   [[ "$(rg -o --fixed-strings 'AXHelpers.perform(' "$opener_source" | wc -l | tr -d ' ')" != 2 ]] || \
    [[ "$(rg -o --fixed-strings 'AXHelpers.perform(' "$sender_source" | wc -l | tr -d ' ')" != 1 ]] || \
    [[ "$(rg -o --fixed-strings 'AXHelpers.setValue(' Sources --glob '*.swift' | wc -l | tr -d ' ')" != 2 ]] || \
    [[ "$(rg -o --fixed-strings 'AXHelpers.setValue(' "$sender_source" | wc -l | tr -d ' ')" != 2 ]]; then

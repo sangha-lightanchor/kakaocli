@@ -51,10 +51,20 @@ public enum RoomWarmupStatus: String, Codable, Sendable {
 public struct RoomWarmupReceipt: Codable, Sendable, Equatable {
     public let chatID: ChatID
     public let status: RoomWarmupStatus
+    /// `open` hid KakaoTalk and left it hidden; `close --unhide` shows it.
+    public let hidApplication: Bool
 
-    public init(chatID: ChatID, status: RoomWarmupStatus) {
+    public init(chatID: ChatID, status: RoomWarmupStatus, hidApplication: Bool = false) {
         self.chatID = chatID
         self.status = status
+        self.hidApplication = hidApplication
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        chatID = try container.decode(ChatID.self, forKey: .chatID)
+        status = try container.decode(RoomWarmupStatus.self, forKey: .status)
+        hidApplication = try container.decodeIfPresent(Bool.self, forKey: .hidApplication) ?? false
     }
 }
 

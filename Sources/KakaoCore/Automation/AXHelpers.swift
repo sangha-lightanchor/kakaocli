@@ -2,9 +2,10 @@ import ApplicationServices
 import Foundation
 
 /// Accessibility helpers intentionally limited to element inspection, direct
-/// value mutation, and actions on already-rendered KakaoTalk controls.
-/// Activation, room navigation, keyboard input, focus mutation, and selection
-/// mutation are prohibited everywhere.
+/// attribute mutation, and actions on already-rendered KakaoTalk controls.
+/// Activation is prohibited everywhere. Room navigation, keyboard input, focus
+/// mutation, selection mutation, hiding, and window placement are confined to
+/// the explicit `BackgroundRoomOpener`; the sender only sets composer text.
 enum AXHelpers {
     enum ChatListResolution {
         case verified(AXUIElement)
@@ -93,8 +94,32 @@ enum AXHelpers {
         return containerFrame.contains(frame)
     }
 
+    static func setAttribute(_ element: AXUIElement, _ name: String, _ value: CFTypeRef) -> Bool {
+        AXUIElementSetAttributeValue(element, name as CFString, value) == .success
+    }
+
     static func setValue(_ element: AXUIElement, _ value: String) -> Bool {
-        AXUIElementSetAttributeValue(element, kAXValueAttribute as CFString, value as CFTypeRef) == .success
+        setAttribute(element, kAXValueAttribute as String, value as CFTypeRef)
+    }
+
+    static func position(_ element: AXUIElement) -> CGPoint? {
+        guard let raw = attribute(element, kAXPositionAttribute as String),
+              CFGetTypeID(raw) == AXValueGetTypeID() else { return nil }
+        var point = CGPoint.zero
+        guard AXValueGetType(raw as! AXValue) == .cgPoint,
+              AXValueGetValue(raw as! AXValue, .cgPoint, &point),
+              point.x.isFinite, point.y.isFinite else { return nil }
+        return point
+    }
+
+    static func element(_ element: AXUIElement, _ name: String) -> AXUIElement? {
+        guard let raw = attribute(element, name),
+              CFGetTypeID(raw) == AXUIElementGetTypeID() else { return nil }
+        return (raw as! AXUIElement)
+    }
+
+    static func elements(_ element: AXUIElement, _ name: String) -> [AXUIElement] {
+        attribute(element, name) as? [AXUIElement] ?? []
     }
 
     static func isSettable(_ element: AXUIElement, _ name: String) -> Bool {
@@ -193,19 +218,68 @@ enum AXHelpers {
         }.count == 1
     }
 
-    static func matchingRows(in table: AXUIElement, chat: Chat) -> [AXUIElement] {
-        rows(in: table).filter { row in
-            chat.isSelfChat
-                ? isSelfRow(row)
-                : exactName(in: row) == chat.displayName
-        }
+    /// KakaoTalk 26.10 dropped the self badge image: the self-chat row name
+    /// reads as the localized "My Chatroom" badge label, a comma, and the
+    /// current user's display name.
+    static func selfRowNames(displayName: String) -> Set<String> {
+        Set(["My Chatroom", "나와의 채팅", "マイトーク"].map { "\($0), \(displayName)" })
     }
+
+    static func isExactRow(_ row: AXUIElement, chat: Chat) -> Bool {
+        guard chat.isSelfChat else { return exactName(in: row) == chat.displayName }
+        if isSelfRow(row) { return true }
+        guard let name = exactName(in: row) else { return false }
+        return selfRowNames(displayName: chat.displayName).contains(name)
+    }
+
+    /// The name label read straight from the row's cell. A long Chats list
+    /// makes the full row-chrome walk too slow to run on every row, so rows
+    /// are first narrowed by this label and only then fully verified.
+    static func quickName(in row: AXUIElement) -> String? {
+        for cell in children(row) {
+            for element in children(cell) where identifier(element) == "_NS:40" {
+                return value(element) ?? title(element)
+            }
+        }
+        return nil
+    }
+
+    static func matchingRows(in table: AXUIElement, chat: Chat) -> [AXUIElement] {
+        let allRows = rows(in: table)
+        let names: Set<String> = chat.isSelfChat
+            ? selfRowNames(displayName: chat.displayName)
+            : [chat.displayName]
+        let named = allRows.filter { quickName(in: $0).map(names.contains) == true }
+        if !named.isEmpty || !chat.isSelfChat {
+            return named.filter { isExactRow($0, chat: chat) }
+        }
+        // Releases before 26.10 mark the self-chat row with a badge image.
+        return allRows.filter { isExactRow($0, chat: chat) }
+    }
+
+    /// `_NS:441` is the room window through KakaoTalk 26.9; `_NS:463` is the
+    /// 26.10 room window.
+    static let roomWindowIdentifiers: Set<String> = ["_NS:441", "_NS:463"]
 
     static func isVerifiedRoomWindow(_ room: AXUIElement) -> Bool {
         role(room) == kAXWindowRole as String
-            && subrole(room) == kAXStandardWindowSubrole as String
-            && identifier(room) == "_NS:441"
+            && isRoomWindowSubrole(room)
+            && identifier(room).map(roomWindowIdentifiers.contains) == true
             && bool(room, kAXMinimizedAttribute as String) == false
+    }
+
+    /// A hidden application reports its standard windows with the dialog
+    /// subrole. Accept that subrole only while KakaoTalk itself is hidden.
+    private static func isRoomWindowSubrole(_ room: AXUIElement) -> Bool {
+        let current = subrole(room)
+        if current == kAXStandardWindowSubrole as String { return true }
+        guard current == kAXDialogSubrole as String else { return false }
+        var processID: pid_t = 0
+        guard AXUIElementGetPid(room, &processID) == .success else { return false }
+        return bool(
+            AXUIElementCreateApplication(processID),
+            kAXHiddenAttribute as String
+        ) == true
     }
 
     static func composerCandidates(in room: AXUIElement) -> [AXUIElement] {
@@ -226,7 +300,7 @@ enum AXHelpers {
         composer: AXUIElement
     ) -> Bool {
         guard isVerifiedRoomWindow(room) else { return false }
-        let children = children(room)
+        let children = withoutNoticeBanner(self.children(room))
         let identifiedDirectChildren = children.compactMap { child -> CompositionElementEvidence? in
             guard let role = role(child), let identifier = identifier(child) else { return nil }
             return CompositionElementEvidence(role: role, identifier: identifier)
@@ -240,15 +314,21 @@ enum AXHelpers {
         let anonymousLeaves = anonymousNonButtons.filter { self.children($0).isEmpty }
         let currentFixedIdentifiers = Set(["_NS:164", "_NS:144", "_NS:10", "_NS:54", "_NS:78"])
         let legacyFixedIdentifiers = Set(["_NS:164", "_NS:144", "_NS:10", "_NS:30", "_NS:42", "_NS:78"])
-        let fixedLeavesAreEmpty = [currentFixedIdentifiers, legacyFixedIdentifiers].contains {
-            identifiers in
+        let groupCallFixedIdentifiers = Set(["_NS:171", "_NS:151", "_NS:10", "_NS:31", "_NS:44", "_NS:83"])
+        let selfChatFixedIdentifiers = Set(["_NS:171", "_NS:151", "_NS:10", "_NS:57", "_NS:83"])
+        let fixedLeavesAreEmpty = [
+            currentFixedIdentifiers, legacyFixedIdentifiers, groupCallFixedIdentifiers,
+            selfChatFixedIdentifiers,
+        ].contains { identifiers in
             let matching = children.filter { child in
                 identifier(child).map(identifiers.contains) == true
             }
             return matching.count == identifiers.count
                 && matching.allSatisfy { self.children($0).isEmpty }
         }
-        let sliders = children.filter { identifier($0) == "_NS:182" }
+        let sliders = children.filter {
+            identifier($0) == "_NS:182" || identifier($0) == "_NS:189"
+        }
         let sliderChild = sliders.first.flatMap { self.children($0).only }
         let sliderIsClean = sliders.count == 1
             && sliderChild.map { role($0) == kAXValueIndicatorRole as String } == true
@@ -256,14 +336,19 @@ enum AXHelpers {
             && sliderChild.map { self.children($0).isEmpty } == true
         let emptyButtons = identifierlessButtons.filter { self.children($0).isEmpty }
         let nestedButtons = identifierlessButtons.filter { !self.children($0).isEmpty }
+        // The title-bar zoom control nests one anonymous group; older macOS
+        // releases nest a second empty anonymous group inside it.
         let firstGroup = nestedButtons.first.flatMap { self.children($0).only }
-        let secondGroup = firstGroup.flatMap { self.children($0).only }
-        let nestedButtonIsClean = nestedButtons.count == 1
-            && firstGroup.map { role($0) == kAXGroupRole as String } == true
+        let firstGroupChildren = firstGroup.map { self.children($0) } ?? []
+        let secondGroup = firstGroupChildren.only
+        let firstGroupIsAnonymous = firstGroup.map { role($0) == kAXGroupRole as String } == true
             && firstGroup.map { identifier($0) == nil } == true
-            && secondGroup.map { role($0) == kAXGroupRole as String } == true
+        let secondGroupIsEmpty = secondGroup.map { role($0) == kAXGroupRole as String } == true
             && secondGroup.map { identifier($0) == nil } == true
             && secondGroup.map { self.children($0).isEmpty } == true
+        let nestedButtonIsClean = nestedButtons.count == 1
+            && firstGroupIsAnonymous
+            && (firstGroupChildren.isEmpty || secondGroupIsEmpty)
         let composerScrolls = children.filter {
             role($0) == kAXScrollAreaRole as String && identifier($0) == "_NS:47"
         }
@@ -283,6 +368,31 @@ enum AXHelpers {
             composerIsOnlyScrollChild: composerChild.map({ CFEqual($0, composer) }) == true,
             composerIsLeaf: self.children(composer).isEmpty
         ))
+    }
+
+    /// A room with a pinned notice shows one banner above the history: a
+    /// button, the banner image, the notice text, and a second button, in
+    /// that order. It is room content, not composition state, so exactly that
+    /// one contiguous group is set aside before the composition fingerprint.
+    static func withoutNoticeBanner(_ children: [AXUIElement]) -> [AXUIElement] {
+        func isAnonymousLeaf(_ element: AXUIElement, role expected: String) -> Bool {
+            role(element) == expected && identifier(element) == nil
+                && self.children(element).isEmpty
+        }
+        let banners = children.indices.filter { index in
+            isAnonymousLeaf(children[index], role: kAXImageRole as String)
+                && description(children[index]) == "chatview banner talkboard"
+        }
+        guard banners.count == 1, let index = banners.first,
+              index >= 1, index + 2 < children.count,
+              isAnonymousLeaf(children[index - 1], role: kAXButtonRole as String),
+              isAnonymousLeaf(children[index + 1], role: kAXStaticTextRole as String),
+              isAnonymousLeaf(children[index + 2], role: kAXButtonRole as String) else {
+            return children
+        }
+        var remaining = children
+        remaining.removeSubrange((index - 1)...(index + 2))
+        return remaining
     }
 
     static func sameElementSet(_ lhs: [AXUIElement], _ rhs: [AXUIElement]) -> Bool {

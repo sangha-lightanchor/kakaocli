@@ -3,7 +3,7 @@ import Testing
 
 @Suite("Safety source guard")
 struct SafetySourceGuardTests {
-    @Test("room binding cannot activate or navigate KakaoTalk")
+    @Test("only the explicit room opener can activate or navigate KakaoTalk")
     func forbiddenCalls() throws {
         let testFile = URL(fileURLWithPath: #filePath)
         let root = testFile.deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
@@ -11,17 +11,26 @@ struct SafetySourceGuardTests {
         let files = FileManager.default.enumerator(at: sourceRoot, includingPropertiesForKeys: nil)?
             .compactMap { $0 as? URL }
             .filter { $0.pathExtension == "swift" } ?? []
-        let forbidden = [
-            ".activate(",
-            "activateIgnoringOtherApps",
-            "activateAllWindows",
-            "kAXRaiseAction",
+        let opener = sourceRoot.appendingPathComponent(
+            "KakaoCore/Automation/BackgroundRoomOpener.swift"
+        ).standardizedFileURL
+        let openerOnly = [
             "kAXMainAttribute",
             "kAXFocusedWindowAttribute",
             "kAXFocusedAttribute",
             "kAXSelectedRowsAttribute",
+            "CGEvent(",
+            "postToPid(",
+            "keyboardEventSource:",
+            "AXHelpers.setAttribute(",
+        ]
+        let forbidden = [
+            "activateIgnoringOtherApps",
+            "activateAllWindows",
+            ".activate(",
             "kAXShowMenuAction",
             "kAXCancelAction",
+            "kAXRaiseAction",
             "makeKeyAndOrderFront",
             "orderFront",
             "orderFrontRegardless",
@@ -47,8 +56,6 @@ struct SafetySourceGuardTests {
             "CGPostKeyboardEvent(",
             "CGPostMouseEvent(",
             "AXUIElementPostKeyboardEvent(",
-            "CGEvent(",
-            "postToPid(",
             ".post(tap:",
             "mouseEventSource:",
             "--foreground",
@@ -63,7 +70,14 @@ struct SafetySourceGuardTests {
             for token in forbidden {
                 #expect(!contents.contains(token), "Forbidden token \(token) in \(file.lastPathComponent)")
             }
+            if file.standardizedFileURL != opener {
+                for token in openerOnly {
+                    #expect(!contents.contains(token), "Opener token \(token) escaped into \(file.path)")
+                }
+            }
         }
+
+        try assertOpenerShape(String(contentsOf: opener, encoding: .utf8))
 
         let binding = sourceRoot.appendingPathComponent(
             "KakaoCore/Automation/OpenRoomBinding.swift"
@@ -78,6 +92,57 @@ struct SafetySourceGuardTests {
         #expect(contents.contains("SendUIError.needsUserOpen("))
         #expect(contents.contains("foregroundUnchanged:"))
         #expect(contents.contains("AXHelpers.sameElementSet(windows, initialWindows)"))
+    }
+
+    private func assertOpenerShape(_ contents: String) throws {
+        // Two controls only: the Window > Chats menu item and a close button.
+        #expect(contents.components(separatedBy: "AXHelpers.perform(").count - 1 == 2)
+        #expect(contents.components(separatedBy: "kAXPressAction").count - 1 == 2)
+        #expect(contents.contains("AXHelpers.perform(chatsItem, kAXPressAction as String)"))
+        #expect(contents.contains("AXHelpers.perform(button, kAXPressAction as String)"))
+        #expect(contents.contains("AXHelpers.subrole(button) == kAXCloseButtonSubrole as String"))
+        // One Return key, delivered to the KakaoTalk process only.
+        #expect(contents.components(separatedBy: "CGEvent(").count - 1 == 2)
+        #expect(contents.components(separatedBy: "postToPid(").count - 1 == 2)
+        #expect(contents.components(separatedBy: "virtualKey: Self.returnKey").count - 1 == 2)
+        #expect(contents.contains("private static let returnKey: CGKeyCode = 36"))
+        #expect(contents.contains("keyDown.postToPid(session.processID)"))
+        #expect(contents.contains("keyUp.postToPid(session.processID)"))
+        #expect(contents.contains("guard !kakao.isActive, foreground != kakao.processIdentifier"))
+        #expect(contents.contains("BackgroundRoomOpenValidator.canEnterRow("))
+        #expect(contents.contains("BackgroundRoomOpenValidator.isExactOpenedRoom(evidence)"))
+        #expect(contents.contains("AXHelpers.chatListResolution(in: mainWindow)"))
+        #expect(contents.contains("AXHelpers.matchingRows(in: table, chat: chat)"))
+        #expect(contents.contains("AXHelpers.value(composers[0])?.isEmpty == true"))
+        let entryOrder = [
+            "try resolveExactRow(chat: chat",
+            "try selectExactRow(row, in: table",
+            "let room = try enter(",
+            "try settle(&session)",
+        ]
+        let keyOrder = [
+            "BackgroundRoomOpenValidator.canEnterRow(",
+            "keyDown.postToPid(session.processID)",
+            "BackgroundRoomOpenValidator.isExactOpenedRoom(evidence)",
+        ]
+        for orderedTokens in [entryOrder, keyOrder] {
+            var lowerBound = contents.startIndex
+            for token in orderedTokens {
+                guard let range = contents.range(of: token, range: lowerBound..<contents.endIndex) else {
+                    Issue.record("Opener ordering token is missing: \(token)")
+                    return
+                }
+                lowerBound = range.upperBound
+            }
+        }
+        for token in [
+            "AXHelpers.setValue", "AXUIElementSetAttributeValue", "AXUIElementPerformAction",
+            "kAXValueAttribute", "sendControlCandidates", "SendRequest",
+            "keyboardSetUnicodeString", "setIntegerValueField", ".flags",
+            "mouseEventSource", "kAXShowMenuAction", ".activate("
+        ] {
+            #expect(!contents.contains(token), "Opener source contains forbidden capability \(token)")
+        }
     }
 
     @Test("background sender is control-only")
@@ -97,10 +162,11 @@ struct SafetySourceGuardTests {
         #expect(!contents.contains("ForegroundRoomWarmup"))
         #expect(!contents.contains("RowIdentitySnapshot"))
         #expect(contents.contains("AXHelpers.isCleanCompositionRoom(room, composer: composer)"))
-        #expect(contents.contains("guard evidence.directChildCount == 18"))
+        #expect(contents.contains("guard evidence.directChildCount == expectedDirectChildCount"))
         for identifier in [
             "_NS:29", "_NS:164", "_NS:144", "_NS:10", "_NS:54",
             "_NS:78", "_NS:182", "_NS:47",
+            "_NS:32", "_NS:171", "_NS:151", "_NS:31", "_NS:44", "_NS:83", "_NS:189",
         ] {
             #expect(contents.contains(identifier), "Missing clean-composer identifier \(identifier)")
         }
@@ -147,13 +213,21 @@ struct SafetySourceGuardTests {
             #expect(!contents.contains("AXUIElementSetAttributeValue("))
         }
 
+        let opener = sourceRoot.appendingPathComponent("KakaoCore/Automation/BackgroundRoomOpener.swift")
+        let openerContents = try String(contentsOf: opener, encoding: .utf8)
+        #expect(openerContents.components(separatedBy: "AXHelpers.perform(").count - 1 == 2)
         let senderContents = try String(contentsOf: sender, encoding: .utf8)
         #expect(senderContents.components(separatedBy: "AXHelpers.perform(").count - 1 == 1)
         #expect(senderContents.components(separatedBy: "AXHelpers.setValue(").count - 1 == 2)
-        for file in files where file.standardizedFileURL != sender.standardizedFileURL {
+        for file in files where ![opener, sender].map(\.standardizedFileURL).contains(file.standardizedFileURL) {
             let contents = try String(contentsOf: file, encoding: .utf8)
             #expect(!contents.contains("AXHelpers.perform("))
             #expect(!contents.contains("AXHelpers.setValue("))
+        }
+        #expect(!openerContents.contains("AXHelpers.setValue("))
+        for file in files where file.standardizedFileURL != opener.standardizedFileURL {
+            let contents = try String(contentsOf: file, encoding: .utf8)
+            #expect(!contents.contains("AXHelpers.setAttribute("))
         }
         #expect(senderContents.contains("AXHelpers.setValue(composer, body)"))
         #expect(senderContents.contains("AXHelpers.setValue(composer, \"\")"))

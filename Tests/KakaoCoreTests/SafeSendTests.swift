@@ -136,6 +136,48 @@ struct SafeSendTests {
             anonymousLeafRoles: [],
             emptyButtonCount: 8
         )))
+        // KakaoTalk 26.10 group room, with and without its update badge.
+        #expect(CompositionWindowValidator.isClean(cleanCompositionEvidence(
+            directChildCount: 19,
+            identifiedDirectChildren: groupCallCompositionElements,
+            anonymousLeafRoles: [kAXImageRole as String],
+            emptyButtonCount: 8
+        )))
+        #expect(CompositionWindowValidator.isClean(cleanCompositionEvidence(
+            directChildCount: 18,
+            identifiedDirectChildren: groupCallCompositionElements,
+            anonymousLeafRoles: [],
+            emptyButtonCount: 8
+        )))
+        // KakaoTalk 26.10 self-chat room.
+        let selfChatElements = groupCallCompositionElements.filter {
+            $0.identifier != "_NS:31" && $0.identifier != "_NS:44"
+        } + [CompositionElementEvidence(role: kAXButtonRole as String, identifier: "_NS:57")]
+        #expect(CompositionWindowValidator.isClean(cleanCompositionEvidence(
+            directChildCount: 16,
+            identifiedDirectChildren: selfChatElements,
+            anonymousLeafRoles: [kAXImageRole as String],
+            emptyButtonCount: 6
+        )))
+        #expect(!CompositionWindowValidator.isClean(cleanCompositionEvidence(
+            directChildCount: 20,
+            identifiedDirectChildren: selfChatElements,
+            anonymousLeafRoles: [kAXImageRole as String, kAXImageRole as String, kAXStaticTextRole as String],
+            emptyButtonCount: 8
+        )))
+        // An extra control (reply, attachment, hover button) is not clean.
+        #expect(!CompositionWindowValidator.isClean(cleanCompositionEvidence(
+            directChildCount: 20,
+            identifiedDirectChildren: groupCallCompositionElements,
+            anonymousLeafRoles: [kAXImageRole as String],
+            emptyButtonCount: 9
+        )))
+        #expect(!CompositionWindowValidator.isClean(cleanCompositionEvidence(
+            directChildCount: 19,
+            identifiedDirectChildren: groupCallCompositionElements,
+            anonymousLeafRoles: [kAXStaticTextRole as String],
+            emptyButtonCount: 8
+        )))
         #expect(!CompositionWindowValidator.isClean(cleanCompositionEvidence(
             directChildCount: 21
         )))
@@ -407,6 +449,169 @@ struct SafeSendTests {
         #expect(try coordinator.send(request).status == .confirmed)
         #expect(ui.prepareCalls == 1)
         #expect(ui.calls == 1)
+    }
+
+    @Test("explicit open of an already-open room never calls the opener")
+    func explicitOpenReusesOpenRoom() throws {
+        let state = MockState()
+        let ui = MockUI()
+        let opener = MockOpener()
+        let coordinator = SafeSendCoordinator(
+            database: MockDatabase(chat: target),
+            state: state,
+            ui: ui,
+            roomPreparer: ui,
+            roomOpener: opener,
+            transactionLock: MockLock(),
+            confirmationAttempts: 1,
+            confirmationDelay: 0
+        )
+
+        let receipt = try coordinator.open(.chatID(target.id))
+        #expect(receipt == RoomWarmupReceipt(chatID: target.id, status: .alreadyOpen))
+        #expect(opener.calls == 0)
+        #expect(ui.prepareCalls == 1)
+        #expect(ui.calls == 0)
+        #expect(state.attemptCount == 0)
+    }
+
+    @Test("explicit open of a closed room uses the opener and writes no send state")
+    func explicitOpenIsNoSend() throws {
+        let state = MockState()
+        let ui = MockUI()
+        ui.prepareError = .needsUserOpen("closed")
+        let opener = MockOpener()
+        opener.status = .opened
+        let coordinator = SafeSendCoordinator(
+            database: MockDatabase(chat: target),
+            state: state,
+            ui: ui,
+            roomPreparer: ui,
+            roomOpener: opener,
+            transactionLock: MockLock(),
+            confirmationAttempts: 1,
+            confirmationDelay: 0
+        )
+
+        let receipt = try coordinator.open(.chatID(target.id))
+        #expect(receipt == RoomWarmupReceipt(chatID: target.id, status: .opened))
+        #expect(opener.calls == 1)
+        #expect(ui.prepareCalls == 1)
+        #expect(ui.calls == 0)
+        #expect(state.attemptCount == 0)
+    }
+
+    @Test("explicit open fails closed without an opener and maps opener failures")
+    func explicitOpenFailsClosed() throws {
+        let ui = MockUI()
+        let withoutOpener = SafeSendCoordinator(
+            database: MockDatabase(chat: target),
+            state: MockState(),
+            ui: ui,
+            roomPreparer: ui,
+            transactionLock: MockLock(),
+            confirmationAttempts: 1,
+            confirmationDelay: 0
+        )
+        #expect(throws: KakaoClientError.uiPrecondition("This client has no room-opening transport")) {
+            _ = try withoutOpener.open(.chatID(target.id))
+        }
+
+        ui.prepareError = .needsUserOpen("closed")
+        let opener = MockOpener()
+        opener.error = .preconditionFailed("row not visible")
+        let failing = SafeSendCoordinator(
+            database: MockDatabase(chat: target),
+            state: MockState(),
+            ui: ui,
+            roomPreparer: ui,
+            roomOpener: opener,
+            transactionLock: MockLock(),
+            confirmationAttempts: 1,
+            confirmationDelay: 0
+        )
+        #expect(throws: KakaoClientError.uiPrecondition("row not visible")) {
+            _ = try failing.open(.chatID(target.id))
+        }
+        #expect(ui.prepareCalls == 1)
+        #expect(ui.calls == 0)
+    }
+
+    @Test("explicit open reports a hidden KakaoTalk and finish reaches only the opener")
+    func explicitOpenReportsHiddenApplication() throws {
+        let state = MockState()
+        let ui = MockUI()
+        ui.prepareError = .needsUserOpen("closed")
+        let opener = MockOpener()
+        opener.status = .opened
+        opener.hidApplication = true
+        let coordinator = SafeSendCoordinator(
+            database: MockDatabase(chat: target),
+            state: state,
+            ui: ui,
+            roomPreparer: ui,
+            roomOpener: opener,
+            transactionLock: MockLock(),
+            confirmationAttempts: 1,
+            confirmationDelay: 0
+        )
+
+        let receipt = try coordinator.open(.chatID(target.id))
+        #expect(receipt == RoomWarmupReceipt(
+            chatID: target.id, status: .opened, hidApplication: true
+        ))
+        try coordinator.finishOpen(.chatID(target.id), closeRoom: true, unhide: true)
+        #expect(opener.finishCalls.count == 1)
+        #expect(opener.finishCalls.first?.closeRoom == true)
+        #expect(opener.finishCalls.first?.unhide == true)
+        #expect(ui.calls == 0)
+        #expect(state.attemptCount == 0)
+
+        opener.error = .preconditionFailed("The room holds unsent text and was left open for inspection")
+        #expect(throws: KakaoClientError.uiPrecondition(
+            "The room holds unsent text and was left open for inspection"
+        )) {
+            try coordinator.finishOpen(.chatID(target.id), closeRoom: true, unhide: false)
+        }
+    }
+
+    @Test("room receipts decode without the hidden-application field")
+    func roomReceiptDecodesLegacyPayload() throws {
+        let decoder = JSONDecoder()
+        let legacy = Data(#"{"chatID":7,"status":"opened"}"#.utf8)
+        let receipt = try decoder.decode(RoomWarmupReceipt.self, from: legacy)
+        #expect(receipt.hidApplication == false)
+        #expect(receipt.status == .opened)
+    }
+
+    @Test("send never opens a closed room by itself")
+    func sendNeverOpens() throws {
+        let state = MockState()
+        let ui = MockUI()
+        ui.prepareError = .needsUserOpen("closed")
+        let opener = MockOpener()
+        let coordinator = SafeSendCoordinator(
+            database: MockDatabase(chat: target),
+            state: state,
+            ui: ui,
+            roomPreparer: ui,
+            roomOpener: opener,
+            transactionLock: MockLock(),
+            confirmationAttempts: 1,
+            confirmationDelay: 0
+        )
+        let request = SendRequest(
+            requestID: UUID(),
+            destination: .chatID(target.id),
+            body: "hello"
+        )
+
+        #expect(throws: KakaoClientError.needsUserOpen("closed")) {
+            _ = try coordinator.send(request)
+        }
+        #expect(opener.calls == 0)
+        #expect(ui.calls == 0)
+        #expect(state.attemptCount == 0)
     }
 
     @Test("standalone room binding writes no send state and never submits")
@@ -1106,6 +1311,23 @@ private final class MockUI: KakaoSendUI, KakaoRoomPreparing,
     }
 }
 
+private final class MockOpener: KakaoRoomOpening, @unchecked Sendable {
+    var calls = 0
+    var status: RoomWarmupStatus = .alreadyOpen
+    var hidApplication = false
+    var error: SendUIError?
+    var finishCalls: [(closeRoom: Bool, unhide: Bool)] = []
+    func open(chat: Chat) throws -> RoomOpenOutcome {
+        calls += 1
+        if let error { throw error }
+        return RoomOpenOutcome(status: status, hidApplication: hidApplication)
+    }
+    func finish(chat: Chat, closeRoom: Bool, unhide: Bool) throws {
+        finishCalls.append((closeRoom, unhide))
+        if let error { throw error }
+    }
+}
+
 private final class MockLock: SendTransactionLocking, @unchecked Sendable {
     func lock() throws {}
     func unlock() {}
@@ -1131,6 +1353,18 @@ private let legacyCertifiedCompositionElements = [
     CompositionElementEvidence(role: kAXButtonRole as String, identifier: "_NS:42"),
     CompositionElementEvidence(role: kAXButtonRole as String, identifier: "_NS:78"),
     CompositionElementEvidence(role: kAXSliderRole as String, identifier: "_NS:182"),
+    CompositionElementEvidence(role: kAXScrollAreaRole as String, identifier: "_NS:47"),
+]
+
+private let groupCallCompositionElements = [
+    CompositionElementEvidence(role: kAXScrollAreaRole as String, identifier: "_NS:32"),
+    CompositionElementEvidence(role: kAXButtonRole as String, identifier: "_NS:171"),
+    CompositionElementEvidence(role: kAXStaticTextRole as String, identifier: "_NS:151"),
+    CompositionElementEvidence(role: kAXButtonRole as String, identifier: "_NS:10"),
+    CompositionElementEvidence(role: kAXButtonRole as String, identifier: "_NS:31"),
+    CompositionElementEvidence(role: kAXButtonRole as String, identifier: "_NS:44"),
+    CompositionElementEvidence(role: kAXButtonRole as String, identifier: "_NS:83"),
+    CompositionElementEvidence(role: kAXSliderRole as String, identifier: "_NS:189"),
     CompositionElementEvidence(role: kAXScrollAreaRole as String, identifier: "_NS:47"),
 ]
 

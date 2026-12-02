@@ -48,6 +48,7 @@ public actor KakaoClient {
             state: state,
             ui: ui,
             roomPreparer: ui,
+            roomOpener: BackgroundRoomOpener(),
             transactionLock: SendTransactionLock(path: paths.lock.path)
         )
         let media = MediaArchiver(state: state, root: paths.archiveRoot)
@@ -88,6 +89,18 @@ public actor KakaoClient {
 
     public func warmup(destination: SendDestination) throws -> RoomWarmupReceipt {
         try sender.warmup(destination)
+    }
+
+    public func open(destination: SendDestination) throws -> RoomWarmupReceipt {
+        try sender.open(destination)
+    }
+
+    public func finishOpen(
+        destination: SendDestination,
+        closeRoom: Bool,
+        unhide: Bool
+    ) throws {
+        try sender.finishOpen(destination, closeRoom: closeRoom, unhide: unhide)
     }
 
     public func events() -> AsyncThrowingStream<KakaoEvent, Error> {

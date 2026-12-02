@@ -23,6 +23,18 @@ printf '%s' 'self-chat test' | \
   kakaocli send --self --stdin --request-id "$(uuidgen)" --json
 ```
 
+To open a closed room without composing or sending (KakaoTalk stays in the
+background and is hidden while it has nothing on screen):
+
+```bash
+kakaocli open --chat-id 123456 --json
+kakaocli close --chat-id 123456 --unhide   # when open reported hid_application
+```
+
+Or do it all in the send: add `--open-if-needed` to `kakaocli send`; it opens
+the room in the background, sends, and closes the room it opened. It fails
+while KakaoTalk is the application in use; retry later.
+
 To verify a room is already open without composing or sending:
 
 ```bash
@@ -39,12 +51,14 @@ KakaoTalk must already be running. An already-open exact target room can be
 reused whether the main Chats window is rendered or hidden. Its separate room
 window must remain open continuously while background send capability is
 needed; opening it is not a permanent one-time setup. If the exact room is
-closed or KakaoTalk restarts, the command returns `needs_user_open`; reopen the
-room manually, leave it open, and retry. Never add or invent a `--foreground`
-option.
+closed or KakaoTalk restarts, plain `send` returns `needs_user_open`; run
+`kakaocli open` for that chat ID (or resend the same request ID with
+`--open-if-needed`), or open the room manually. Never add or invent a
+`--foreground` option.
 
 `send` binds the database-unique identity directly to one strict exact-title
-room. It never activates KakaoTalk or navigates the main chat list. Other
+room. It never activates KakaoTalk, and without `--open-if-needed` it never
+navigates the main chat list. Other
 structurally verified rooms remain untouched, unrelated drafts are left
 unchanged, and no main-window row is required. An empty target composer may
 wait up to five seconds for KakaoTalk's immediate post-send controls to settle;

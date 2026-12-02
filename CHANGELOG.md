@@ -1,5 +1,39 @@
 # Changelog
 
+## 1.2.0 — Background exact-room opener
+
+- Add `kakaocli open --chat-id ID` (or `--self`), `kakaocli close`, and
+  `send --open-if-needed`. A closed room no longer needs a person to open it
+  by hand, and KakaoTalk never comes to the front: the opener recreates the
+  Chats window through KakaoTalk's own Window menu item, selects the exact
+  database-resolved chat row through Accessibility, proves that row is
+  KakaoTalk's only keyboard target, delivers one Return key to the KakaoTalk
+  process, and verifies the one new exact-title room window. Owner decision,
+  2026-12-02 ("stay in the background, no foreground").
+- When KakaoTalk has no window on screen, the opener hides the application as
+  soon as a window is created, so the room is never drawn; reading, composing,
+  the Send control and closing all work on a hidden application. Windows that
+  must be visible for the Return step are parked at the screen corner and put
+  back afterwards. `open` reports `hid_application=true` in that case, and
+  `close --unhide` (or `send --open-if-needed`) shows KakaoTalk again.
+- `send --open-if-needed` opens the room, runs the unchanged binding, composer,
+  Send-control and database-confirmation checks, then closes the room it
+  opened (only while its composer is empty) and restores the hidden state.
+  Plain `send` is unchanged and returns `needs_user_open` for a closed room.
+- The opener refuses to run while KakaoTalk is the application in use, never
+  activates it, never shows a context menu, and never posts mouse events.
+  Showing a row's context menu is prohibited everywhere: the menu is drawn on
+  screen even for a hidden application and can receive a stray click.
+- Support the KakaoTalk 26.10 room window (`_NS:463`, voice and video call
+  chrome, member-count button, optional update badge) next to the earlier
+  layouts, and accept the dialog subrole a hidden application reports for its
+  room windows.
+- Source guards confine keyboard delivery, focus, selection and generic
+  attribute mutation to `BackgroundRoomOpener.swift`; tests prove `send` never
+  calls the opener.
+- Local service protocol 3 adds `open_v1` and `finish_open_v1`; restart a
+  running service.
+
 ## 1.1.1 — Durable log-ID confirmation
 
 - Exclude KakaoTalk's temporary outgoing-row sentinel `Int64.max` from message

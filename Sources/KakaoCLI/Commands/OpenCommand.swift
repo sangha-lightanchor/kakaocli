@@ -19,31 +19,20 @@ func openRoom(
 }
 
 /// Shared by `close` and `send --open-if-needed`.
-func finishOpenRoom(
+func closeOpenedRoom(
     destination: SendDestination,
-    closeRoom: Bool,
-    unhide: Bool,
     database: DatabaseOptions
 ) async throws {
     let connection = serviceConnection()
     if !database.usesOverride, connection.isAvailable {
         try requireCurrentService(connection)
         _ = try connection.call(
-            LocalServiceRequest(
-                method: "finish_open_v1",
-                destination: destination,
-                closeRoom: closeRoom,
-                unhide: unhide
-            ),
+            LocalServiceRequest(method: "close_v1", destination: destination),
             as: [String: Bool].self
         )
         return
     }
-    try await liveClient(database).finishOpen(
-        destination: destination,
-        closeRoom: closeRoom,
-        unhide: unhide
-    )
+    try await liveClient(database).closeOpened(destination: destination)
 }
 
 struct OpenCommand: AsyncParsableCommand {
@@ -54,10 +43,10 @@ struct OpenCommand: AsyncParsableCommand {
             An already-open room is reused without touching KakaoTalk. A closed \
             room is opened without ever bringing KakaoTalk to the front: the \
             exact database-resolved chat row is selected and entered in the \
-            background. When KakaoTalk has nothing on screen it is hidden so \
-            the room is never drawn (hid_application=true); `kakaocli close \
-            --unhide` closes the room and shows KakaoTalk again. Fails if \
-            KakaoTalk is the application in use.
+            background. The room window is moved to the screen corner the \
+            moment it exists, so it is not drawn where you are working; \
+            `kakaocli close` closes it again. Fails if KakaoTalk is the \
+            application in use or the screen is locked.
             """
     )
 
@@ -83,7 +72,7 @@ struct OpenCommand: AsyncParsableCommand {
         let receipt = try await openRoom(destination: destination, database: database)
         if json { try JSONOutput.print(receipt) }
         else {
-            print("\(receipt.status.rawValue) chat_id=\(receipt.chatID) hid_application=\(receipt.hidApplication)")
+            print("\(receipt.status.rawValue) chat_id=\(receipt.chatID)")
         }
     }
 }
@@ -94,7 +83,7 @@ struct CloseCommand: AsyncParsableCommand {
         abstract: "Close one exact, empty chat-ID room window in the background",
         discussion: """
             Closes the room `open` left open. A room holding unsent text is \
-            left open. Pass --unhide when `open` reported hid_application=true.
+            left open.
             """
     )
 
@@ -103,9 +92,6 @@ struct CloseCommand: AsyncParsableCommand {
 
     @Flag(name: [.customLong("self")], help: "Close self-chat")
     var selfChat = false
-
-    @Flag(name: .long, help: "Show KakaoTalk again after `open` hid it")
-    var unhide = false
 
     @OptionGroup var database: DatabaseOptions
 
@@ -117,12 +103,7 @@ struct CloseCommand: AsyncParsableCommand {
         let destination: SendDestination = selfChat
             ? .selfChat
             : .chatID(ChatID(rawValue: chatId!))
-        try await finishOpenRoom(
-            destination: destination,
-            closeRoom: true,
-            unhide: unhide,
-            database: database
-        )
+        try await closeOpenedRoom(destination: destination, database: database)
         print("closed destination=\(selfChat ? "self" : "chat:\(chatId!)")")
     }
 }

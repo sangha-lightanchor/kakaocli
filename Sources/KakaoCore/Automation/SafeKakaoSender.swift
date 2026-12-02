@@ -29,28 +29,16 @@ public protocol KakaoRoomPreparing: AnyObject, Sendable {
     func prepare(chat: Chat) throws -> RoomWarmupStatus
 }
 
-public struct RoomOpenOutcome: Sendable, Equatable {
-    public let status: RoomWarmupStatus
-    /// The opener hid KakaoTalk and left it hidden so the room is never
-    /// drawn. `finish` shows it again.
-    public let hidApplication: Bool
-
-    public init(status: RoomWarmupStatus, hidApplication: Bool = false) {
-        self.status = status
-        self.hidApplication = hidApplication
-    }
-}
-
 public protocol KakaoRoomOpening: AnyObject, Sendable {
     /// Open one exact database-resolved room in its own window without
     /// composing or invoking a Send control, and without ever activating
     /// KakaoTalk. Safe to repeat after failure: no message bytes ever reach
     /// this phase.
-    func open(chat: Chat) throws -> RoomOpenOutcome
+    func open(chat: Chat) throws -> RoomWarmupStatus
 
-    /// Undo what `open` left behind: close the exact (empty) room window
-    /// and/or show a KakaoTalk that `open` hid.
-    func finish(chat: Chat, closeRoom: Bool, unhide: Bool) throws
+    /// Close the exact (empty) room window `open` left open, in the
+    /// background. A room that is not open is not an error.
+    func close(chat: Chat) throws
 }
 
 protocol KakaoIdentityRecheckingSendUI: AnyObject {

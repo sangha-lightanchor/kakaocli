@@ -98,20 +98,12 @@ struct SendCommand: AsyncParsableCommand {
         }
     }
 
-    /// Close the room this run opened (only while its composer is empty) and
-    /// show a KakaoTalk that opening hid. Cleanup never changes the send
-    /// result; a failure is only reported.
+    /// Close the room this run opened (only while its composer is empty).
+    /// Cleanup never changes the send result; a failure is only reported.
     private func putBack(_ opened: RoomWarmupReceipt?, destination: SendDestination) async {
-        guard let opened else { return }
-        let closeRoom = opened.status == .opened
-        guard closeRoom || opened.hidApplication else { return }
+        guard let opened, opened.status == .opened else { return }
         do {
-            try await finishOpenRoom(
-                destination: destination,
-                closeRoom: closeRoom,
-                unhide: opened.hidApplication,
-                database: database
-            )
+            try await closeOpenedRoom(destination: destination, database: database)
         } catch {
             FileHandle.standardError.write(
                 Data("warning: the opened room was not put back: \(error)\n".utf8)

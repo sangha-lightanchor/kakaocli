@@ -243,10 +243,18 @@ for state_key_guard in 'lstat(' 'fstat(' 'geteuid()' 'O_NOFOLLOW' 'O_EXCL' 'fsyn
   fi
 done
 
+# The room opener delivers one Return key to the KakaoTalk process itself
+# (CGEventPostToPid, confined to BackgroundRoomOpener.swift by the source
+# guards above). Session-wide posting, mouse or scroll events, cursor moves
+# and front-process changes stay out of the binary.
 undefined_symbols="$(nm -u .build/release/kakaocli)"
 if print -r -- "$undefined_symbols" | rg \
-  '_CGEventPost|_CGEventTapPostEvent|_CGPostKeyboardEvent|_CGPostMouseEvent|_AXUIElementPostKeyboardEvent|_CGWarpMouseCursorPosition|_CGDisplayMoveCursorToPoint|_CGAssociateMouseAndMouseCursorPosition|_SetFrontProcess|_TransformProcessType'; then
-  print -u2 'event-posting, cursor, or front-process symbol found in release binary'
+  '_CGEventPost$|_CGEventPostToPSN|_CGEventTapPostEvent|_CGEventCreateMouseEvent|_CGEventCreateScrollWheelEvent|_CGPostKeyboardEvent|_CGPostMouseEvent|_AXUIElementPostKeyboardEvent|_CGWarpMouseCursorPosition|_CGDisplayMoveCursorToPoint|_CGAssociateMouseAndMouseCursorPosition|_SetFrontProcess|_TransformProcessType'; then
+  print -u2 'session-wide event-posting, mouse, cursor, or front-process symbol found in release binary'
+  exit 1
+fi
+if ! print -r -- "$undefined_symbols" | rg -q '_CGEventPostToPid$'; then
+  print -u2 'the room opener lost its process-targeted key delivery'
   exit 1
 fi
 

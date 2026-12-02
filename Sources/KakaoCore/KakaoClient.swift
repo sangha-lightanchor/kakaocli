@@ -95,12 +95,8 @@ public actor KakaoClient {
         try sender.open(destination)
     }
 
-    public func finishOpen(
-        destination: SendDestination,
-        closeRoom: Bool,
-        unhide: Bool
-    ) throws {
-        try sender.finishOpen(destination, closeRoom: closeRoom, unhide: unhide)
+    public func closeOpened(destination: SendDestination) throws {
+        try sender.closeOpened(destination)
     }
 
     public func events() -> AsyncThrowingStream<KakaoEvent, Error> {

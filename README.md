@@ -53,7 +53,7 @@ required and durably prevents a retry from duplicating an uncertain result.
 ```bash
 kakaocli chats --search "Dr. Jo" --json
 kakaocli open --chat-id 123456 --json   # opens the exact room in the background
-kakaocli close --chat-id 123456 --unhide # closes it again, shows a hidden KakaoTalk
+kakaocli close --chat-id 123456         # closes that room again
 kakaocli warmup --chat-id 123456 --json # verifies the room is already open
 kakaocli warmup --self --json           # verifies self-chat is already open
 printf '%s' 'Approved message' | \
@@ -117,21 +117,24 @@ ever coming to the front. `BackgroundRoomOpener.swift`:
 3. delivers one Return key to the KakaoTalk process, and
 4. verifies the one new exact-title room window.
 
-When no KakaoTalk window is actually drawn (none on screen, or every one
-completely covered by other windows), it is hidden as soon as a window is
-created, so the room is never drawn; reading, composing, the Send control and
-closing all work on a hidden application. Windows that must be visible for
-the Return step sit at the screen corner and are put back afterwards. `open`
-then reports `hid_application=true`; `kakaocli close --chat-id ID --unhide`
-closes the room and shows KakaoTalk again. Only when a KakaoTalk window is
-visibly exposed does the room open in place, behind the window in use, with
-nothing hidden.
+Every window it creates is moved to the screen corner the moment it exists
+(one pixel column stays on screen there), so the room is not drawn where you
+are working. A new window appears behind the windows of the application in
+use and is moved within about 20 to 60 ms. KakaoTalk reopens a window where
+it last closed, so just before closing, the window moves to a place where
+nothing drawn can be seen: its own place when other applications' windows
+cover that completely, otherwise the middle of the largest window in front
+that can hold it, and the corner when there is none. A room kakaocli opened
+can therefore reopen somewhere other than where you last left it. KakaoTalk
+is never hidden.
 
 The opener carries no message bytes, reuses an already-open room without
-touching KakaoTalk, and fails while KakaoTalk is the application in use, the
-exact row is not in the Chats list, or any other KakaoTalk window is not a
-verified room. It never shows a row's context menu: that menu is drawn on
-screen even for a hidden application. `send --open-if-needed` closes the room
+touching KakaoTalk, and fails while KakaoTalk is the application in use, a
+full-screen application is in use, the screen is locked, the Chats window is
+on a desktop that is not showing, the exact row is not in the Chats list, or
+any other KakaoTalk window is not a verified room. You may switch between
+other applications while it runs. It never shows a row's context menu:
+that menu is drawn on screen. `send --open-if-needed` closes the room
 it opened once the send is finished and its composer is empty. Plain `send`
 never opens a room.
 

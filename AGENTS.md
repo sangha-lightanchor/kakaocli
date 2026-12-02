@@ -29,13 +29,17 @@ Homebrew system library.
   `send --open-if-needed`), and only in the background (owner decision
   2026-12-02: nothing may come to the foreground).
   `BackgroundRoomOpener.swift` is the only source allowed to press the
-  Window > Chats menu item, set Accessibility focus and row selection, hide
-  or place windows, and deliver the one Return key to the KakaoTalk process.
+  Window > Chats menu item, set Accessibility focus and row selection, place
+  windows, and deliver the one Return key to the KakaoTalk process.
   It receives no message bytes, refuses while KakaoTalk is the application in
   use, and verifies the exact row before and the exact room after the key.
   Never add another navigation path, never call the opener from the delivery
   code, and never use a row's context menu (`AXShowMenu`): the menu is drawn
-  on screen even for a hidden application and can take a stray click.
+  on screen and can take a stray click. Never hide KakaoTalk to keep a window
+  off screen: showing it again redraws every window, and a hidden run ended
+  with KakaoTalk in the foreground (2026-12-02). New windows are parked at
+  the screen corner instead. Never create or show a KakaoTalk window while a
+  full-screen application is in use: macOS switches desktops.
 - Permit multiple open rooms only when every non-main window has the strict room
   fingerprint and stable composer. Require exactly one target-title room and an
   empty target composer. Reuse leaves unrelated drafts unchanged. The target

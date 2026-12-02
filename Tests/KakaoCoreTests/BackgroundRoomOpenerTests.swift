@@ -6,7 +6,7 @@ import Testing
 struct BackgroundRoomOpenerTests {
     private func entry(
         kakaoIsActive: Bool = false,
-        foregroundUnchanged: Bool = true,
+        foregroundElsewhere: Bool = true,
         focusedWindowIsMain: Bool = true,
         focusedElementIsChatList: Bool = true,
         matchingRowCount: Int = 1,
@@ -16,7 +16,7 @@ struct BackgroundRoomOpenerTests {
     ) -> RoomEntryEvidence {
         RoomEntryEvidence(
             kakaoIsActive: kakaoIsActive,
-            foregroundUnchanged: foregroundUnchanged,
+            foregroundElsewhere: foregroundElsewhere,
             focusedWindowIsMain: focusedWindowIsMain,
             focusedElementIsChatList: focusedElementIsChatList,
             matchingRowCount: matchingRowCount,
@@ -31,7 +31,7 @@ struct BackgroundRoomOpenerTests {
         #expect(BackgroundRoomOpenValidator.canEnterRow(entry()))
         // KakaoTalk in use, or the foreground moved: never type into it.
         #expect(!BackgroundRoomOpenValidator.canEnterRow(entry(kakaoIsActive: true)))
-        #expect(!BackgroundRoomOpenValidator.canEnterRow(entry(foregroundUnchanged: false)))
+        #expect(!BackgroundRoomOpenValidator.canEnterRow(entry(foregroundElsewhere: false)))
         // Return would reach another window (for example a room composer).
         #expect(!BackgroundRoomOpenValidator.canEnterRow(entry(focusedWindowIsMain: false)))
         #expect(!BackgroundRoomOpenValidator.canEnterRow(entry(focusedElementIsChatList: false)))
@@ -53,7 +53,7 @@ struct BackgroundRoomOpenerTests {
         exactTitle: Bool = true,
         composerCount: Int = 1,
         kakaoIsActive: Bool = false,
-        foregroundUnchanged: Bool = true
+        foregroundElsewhere: Bool = true
     ) -> OpenedRoomEvidence {
         OpenedRoomEvidence(
             newWindowCount: newWindowCount,
@@ -61,7 +61,7 @@ struct BackgroundRoomOpenerTests {
             exactTitle: exactTitle,
             composerCount: composerCount,
             kakaoIsActive: kakaoIsActive,
-            foregroundUnchanged: foregroundUnchanged
+            foregroundElsewhere: foregroundElsewhere
         )
     }
 
@@ -74,7 +74,7 @@ struct BackgroundRoomOpenerTests {
         #expect(!BackgroundRoomOpenValidator.isExactOpenedRoom(opened(exactTitle: false)))
         #expect(!BackgroundRoomOpenValidator.isExactOpenedRoom(opened(composerCount: 0)))
         #expect(!BackgroundRoomOpenValidator.isExactOpenedRoom(opened(kakaoIsActive: true)))
-        #expect(!BackgroundRoomOpenValidator.isExactOpenedRoom(opened(foregroundUnchanged: false)))
+        #expect(!BackgroundRoomOpenValidator.isExactOpenedRoom(opened(foregroundElsewhere: false)))
     }
 
     @Test("Chats menu item is the single item between Friends and More")

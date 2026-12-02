@@ -232,15 +232,15 @@ public final class SafeSendCoordinator: @unchecked Sendable {
         return try mappingOpenErrors {
             // An already-open room needs no opener: the inspection-only
             // binding proves it without touching KakaoTalk.
-            var outcome = RoomOpenOutcome(status: .alreadyOpen)
+            var status = RoomWarmupStatus.alreadyOpen
             do {
                 if let roomPreparer {
                     _ = try roomPreparer.prepare(chat: chat)
                 } else {
-                    outcome = try roomOpener.open(chat: chat)
+                    status = try roomOpener.open(chat: chat)
                 }
             } catch SendUIError.needsUserOpen {
-                outcome = try roomOpener.open(chat: chat)
+                status = try roomOpener.open(chat: chat)
             }
             let current = try resolveVerifiedChat(destination)
             guard hasSameUIIdentity(current, chat) else {
@@ -248,21 +248,13 @@ public final class SafeSendCoordinator: @unchecked Sendable {
                     "The destination database identity changed during room opening"
                 )
             }
-            return RoomWarmupReceipt(
-                chatID: current.id,
-                status: outcome.status,
-                hidApplication: outcome.hidApplication
-            )
+            return RoomWarmupReceipt(chatID: current.id, status: status)
         }
     }
 
-    /// Undo what `open` left behind. Closing is limited to the one exact,
+    /// Close the room `open` left open. Closing is limited to the one exact,
     /// empty room window; no message bytes are involved.
-    public func finishOpen(
-        _ destination: SendDestination,
-        closeRoom: Bool,
-        unhide: Bool
-    ) throws {
+    public func closeOpened(_ destination: SendDestination) throws {
         try transactionLock.lock()
         defer { transactionLock.unlock() }
 
@@ -271,7 +263,7 @@ public final class SafeSendCoordinator: @unchecked Sendable {
             throw KakaoClientError.uiPrecondition("This client has no room-opening transport")
         }
         try mappingOpenErrors {
-            try roomOpener.finish(chat: chat, closeRoom: closeRoom, unhide: unhide)
+            try roomOpener.close(chat: chat)
         }
     }
 

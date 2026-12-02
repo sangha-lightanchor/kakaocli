@@ -6,7 +6,7 @@ import Foundation
 /// exact database-resolved chat row.
 struct RoomEntryEvidence: Sendable {
     let kakaoIsActive: Bool
-    let foregroundUnchanged: Bool
+    let foregroundElsewhere: Bool
     let focusedWindowIsMain: Bool
     let focusedElementIsChatList: Bool
     let matchingRowCount: Int
@@ -21,13 +21,13 @@ struct OpenedRoomEvidence: Sendable {
     let exactTitle: Bool
     let composerCount: Int
     let kakaoIsActive: Bool
-    let foregroundUnchanged: Bool
+    let foregroundElsewhere: Bool
 }
 
 enum BackgroundRoomOpenValidator {
     static func canEnterRow(_ evidence: RoomEntryEvidence) -> Bool {
         !evidence.kakaoIsActive
-            && evidence.foregroundUnchanged
+            && evidence.foregroundElsewhere
             && evidence.focusedWindowIsMain
             && evidence.focusedElementIsChatList
             && evidence.matchingRowCount == 1
@@ -40,7 +40,7 @@ enum BackgroundRoomOpenValidator {
     static func describe(_ evidence: RoomEntryEvidence) -> String {
         [
             "kakaoActive=\(evidence.kakaoIsActive)",
-            "foregroundUnchanged=\(evidence.foregroundUnchanged)",
+            "foregroundElsewhere=\(evidence.foregroundElsewhere)",
             "mainWindowFocused=\(evidence.focusedWindowIsMain)",
             "chatListFocused=\(evidence.focusedElementIsChatList)",
             "matchingRows=\(evidence.matchingRowCount)",
@@ -50,13 +50,25 @@ enum BackgroundRoomOpenValidator {
         ].joined(separator: ", ")
     }
 
+    /// Which proof was missing, without any chat content.
+    static func describe(_ evidence: OpenedRoomEvidence) -> String {
+        [
+            "newWindows=\(evidence.newWindowCount)",
+            "verifiedRoom=\(evidence.isVerifiedRoom)",
+            "exactTitle=\(evidence.exactTitle)",
+            "composers=\(evidence.composerCount)",
+            "kakaoActive=\(evidence.kakaoIsActive)",
+            "foregroundElsewhere=\(evidence.foregroundElsewhere)",
+        ].joined(separator: ", ")
+    }
+
     static func isExactOpenedRoom(_ evidence: OpenedRoomEvidence) -> Bool {
         evidence.newWindowCount == 1
             && evidence.isVerifiedRoom
             && evidence.exactTitle
             && evidence.composerCount == 1
             && !evidence.kakaoIsActive
-            && evidence.foregroundUnchanged
+            && evidence.foregroundElsewhere
     }
 
     /// Whether `rect` is completely hidden behind `covers`.
@@ -124,10 +136,11 @@ enum BackgroundRoomOpenValidator {
 /// 3. one Return key is delivered to the KakaoTalk process, and
 /// 4. the new room window is verified by exact title and structure.
 ///
-/// When KakaoTalk has nothing on screen, the application is hidden as soon as
-/// a window is created, so the room is never drawn; reads, composition, and
-/// closing all work on a hidden application. It receives no message bytes and
-/// never invokes a Send control.
+/// Every window this run creates is moved to the screen corner the moment it
+/// exists, so the room is not drawn where the person is working, and it
+/// closes behind other applications' windows. KakaoTalk is never hidden by
+/// this source: a hidden KakaoTalk has to be shown again, which redraws every
+/// window. It receives no message bytes and never invokes a Send control.
 final class BackgroundRoomOpener: KakaoRoomOpening, @unchecked Sendable {
     private struct ParkedWindow {
         let window: AXUIElement
@@ -139,19 +152,35 @@ final class BackgroundRoomOpener: KakaoRoomOpening, @unchecked Sendable {
         let bundleIdentifier: String
         let launchDate: Date
         let appElement: AXUIElement
-        let foregroundProcessID: pid_t
-        /// No KakaoTalk window was actually drawn (none on screen, or every
-        /// one completely covered), so every step can stay undrawn.
-        let stealth: Bool
+        /// The person had hidden KakaoTalk; it is shown only with every
+        /// window parked and is hidden again afterwards.
         let startedHidden: Bool
         var parked: [ParkedWindow] = []
         var openedMainWindow: AXUIElement?
         var openedRoom: AXUIElement?
+        var openedRoomOrigin: CGPoint?
     }
 
     private static let returnKey: CGKeyCode = 36
 
-    func open(chat: Chat) throws -> RoomOpenOutcome {
+    /// Where each room this process opened first appeared, so it can close
+    /// in its own place and KakaoTalk keeps remembering that place.
+    private final class RoomOrigins: @unchecked Sendable {
+        private let lock = NSLock()
+        private var origins: [ChatID: CGPoint] = [:]
+
+        func remember(_ origin: CGPoint?, for chat: ChatID) {
+            lock.withLock { origins[chat] = origin }
+        }
+
+        func take(_ chat: ChatID) -> CGPoint? {
+            lock.withLock { origins.removeValue(forKey: chat) }
+        }
+    }
+
+    private static let roomOrigins = RoomOrigins()
+
+    func open(chat: Chat) throws -> RoomWarmupStatus {
         var session = try begin()
         do {
             return try open(chat: chat, session: &session)
@@ -161,20 +190,28 @@ final class BackgroundRoomOpener: KakaoRoomOpening, @unchecked Sendable {
         }
     }
 
-    func finish(chat: Chat, closeRoom: Bool, unhide: Bool) throws {
-        let session = try begin()
-        var closeFailure: Error?
-        if closeRoom {
-            do {
-                try closeExactRoom(chat: chat, session: session)
-            } catch {
-                closeFailure = error
-            }
+    func close(chat: Chat) throws {
+        var session = try begin()
+        let roomIsOpen = AXHelpers.windows(session.appElement).contains {
+            AXHelpers.isVerifiedRoomWindow($0) && AXHelpers.title($0) == chat.displayName
         }
-        // A room that could not be closed must stay reachable, so KakaoTalk
-        // is shown again either way.
-        if unhide, isHidden(session) {
-            try setHidden(false, session: session)
+        guard roomIsOpen else { return }
+        var closeFailure: Error?
+        do {
+            if session.startedHidden {
+                // A hidden KakaoTalk comes forward when one of its controls
+                // is pressed, so the room is closed while shown with every
+                // window parked.
+                try showParked(AXHelpers.windows(session.appElement), session: &session)
+            }
+            try closeExactRoom(chat: chat, session: session)
+        } catch {
+            closeFailure = error
+        }
+        if session.startedHidden {
+            if !isHidden(session) { try setHidden(true, session: session) }
+            for parked in session.parked { restore(parked) }
+            session.parked = []
         }
         if let closeFailure { throw closeFailure }
         try requireBackground(session)
@@ -196,15 +233,15 @@ final class BackgroundRoomOpener: KakaoRoomOpening, @unchecked Sendable {
                 "The room holds unsent text and was left open for inspection"
             )
         }
+        moveToUnseenPlace(
+            room, preferred: Self.roomOrigins.take(chat.id), processID: session.processID
+        )
         try closeWindow(room, session: session)
     }
 
     // MARK: - Flow
 
-    private func open(chat: Chat, session: inout Session) throws -> RoomOpenOutcome {
-        if session.stealth, !session.startedHidden {
-            try setHidden(true, session: session)
-        }
+    private func open(chat: Chat, session: inout Session) throws -> RoomWarmupStatus {
         let known = AXHelpers.windows(session.appElement)
         let mainWindows = known.filter { AXHelpers.identifier($0) == "Main Window" }
         guard mainWindows.count <= 1 else {
@@ -229,17 +266,15 @@ final class BackgroundRoomOpener: KakaoRoomOpening, @unchecked Sendable {
             )
         }
         if alreadyOpen.count == 1 {
-            // Open on another desktop or in a hidden application: leave it
-            // reachable for the binding that follows.
+            // Already reachable for the binding that follows, hidden or not.
             try requireBackground(session)
-            return RoomOpenOutcome(
-                status: .alreadyOpen,
-                hidApplication: session.stealth && !session.startedHidden
-            )
+            return .alreadyOpen
         }
 
-        if session.stealth {
-            for window in known { park(window, session: &session) }
+        if session.startedHidden {
+            // Return is delivered to the key window, and a hidden application
+            // has none. Its windows are parked the moment they come back.
+            try showParked(known, session: &session)
         }
         let mainWindow: AXUIElement
         if let existing = mainWindows.first {
@@ -247,18 +282,13 @@ final class BackgroundRoomOpener: KakaoRoomOpening, @unchecked Sendable {
         } else {
             mainWindow = try showChatsWindow(known: known, session: &session)
         }
-        if session.stealth {
-            // Return is delivered to the key window, and a hidden application
-            // has none. Windows come back parked at the screen corner.
-            try setHidden(false, session: session)
-            for parked in session.parked { moveOffScreen(parked.window) }
-        }
 
         let (table, row) = try resolveExactRow(chat: chat, mainWindow: mainWindow, session: session)
         try selectExactRow(row, in: table, mainWindow: mainWindow, chat: chat, session: session)
 
         let room = try enter(
             chat: chat,
+            mainWindow: mainWindow,
             known: known + [mainWindow],
             session: &session
         )
@@ -272,10 +302,7 @@ final class BackgroundRoomOpener: KakaoRoomOpening, @unchecked Sendable {
             )
         }
         try requireBackground(session)
-        return RoomOpenOutcome(
-            status: .opened,
-            hidApplication: session.stealth && !session.startedHidden
-        )
+        return .opened
     }
 
     private func begin() throws -> Session {
@@ -296,6 +323,13 @@ final class BackgroundRoomOpener: KakaoRoomOpening, @unchecked Sendable {
                 "KakaoTalk's running-process identity could not be proven"
             )
         }
+        // Behind the lock screen KakaoTalk's windows cannot be read at all.
+        let consoleSession = CGSessionCopyCurrentDictionary() as? [String: Any]
+        guard consoleSession?["CGSSessionScreenIsLocked"] as? Bool != true else {
+            throw SendUIError.preconditionFailed(
+                "The screen is locked; unlock the Mac and retry"
+            )
+        }
         guard let foreground = NSWorkspace.shared.frontmostApplication?.processIdentifier else {
             throw SendUIError.preconditionFailed(
                 "The current foreground application could not be verified"
@@ -306,13 +340,14 @@ final class BackgroundRoomOpener: KakaoRoomOpening, @unchecked Sendable {
                 "KakaoTalk is in use in the foreground; retry once another application is in front"
             )
         }
+        guard !fullScreenIsInUse() else {
+            throw SendUIError.preconditionFailed(Self.fullScreenRefusal)
+        }
         return Session(
             processID: kakao.processIdentifier,
             bundleIdentifier: bundleIdentifier,
             launchDate: launchDate,
             appElement: AXUIElementCreateApplication(kakao.processIdentifier),
-            foregroundProcessID: foreground,
-            stealth: !hasExposedWindow(kakao.processIdentifier),
             startedHidden: kakao.isHidden
         )
     }
@@ -341,17 +376,14 @@ final class BackgroundRoomOpener: KakaoRoomOpening, @unchecked Sendable {
                 "KakaoTalk's Window > Chats menu item is not uniquely available"
             )
         }
-        let before = windowCount(session.processID)
         try requireBackground(session)
         guard AXHelpers.perform(chatsItem, kAXPressAction as String) else {
             throw SendUIError.preconditionFailed("KakaoTalk did not accept the Chats menu item")
         }
-        _ = poll(seconds: 3) { self.windowCount(session.processID) > before }
-        if session.stealth { try setHidden(true, session: session) }
-
+        let appElement = session.appElement
         var mainWindow: AXUIElement?
-        _ = poll(seconds: 3) {
-            let fresh = AXHelpers.windows(session.appElement).filter { candidate in
+        _ = poll(seconds: 4, interval: 0.001) {
+            let fresh = AXHelpers.windows(appElement).filter { candidate in
                 AXHelpers.identifier(candidate) == "Main Window"
                     && !known.contains(where: { CFEqual($0, candidate) })
             }
@@ -361,8 +393,9 @@ final class BackgroundRoomOpener: KakaoRoomOpening, @unchecked Sendable {
         guard let mainWindow else {
             throw SendUIError.preconditionFailed("KakaoTalk's Chats window did not appear")
         }
+        // Off the visible screen at once; this run closes it again.
         session.openedMainWindow = mainWindow
-        if session.stealth { park(mainWindow, session: &session) }
+        park(mainWindow, session: &session)
         return mainWindow
     }
 
@@ -402,7 +435,15 @@ final class BackgroundRoomOpener: KakaoRoomOpening, @unchecked Sendable {
         chat: Chat,
         session: Session
     ) throws {
-        guard AXHelpers.setAttribute(mainWindow, kAXMainAttribute as String, kCFBooleanTrue),
+        // Making a window main lifts it to just behind the application in
+        // use, so it is only asked for when another KakaoTalk window has the
+        // keyboard.
+        let focusedWindow = AXHelpers.element(
+            session.appElement, kAXFocusedWindowAttribute as String
+        )
+        let mainHasKeyboard = focusedWindow.map { CFEqual($0, mainWindow) } == true
+        guard mainHasKeyboard
+                || AXHelpers.setAttribute(mainWindow, kAXMainAttribute as String, kCFBooleanTrue),
               AXHelpers.setAttribute(table, kAXFocusedAttribute as String, kCFBooleanTrue),
               AXHelpers.setAttribute(
                   table, kAXSelectedRowsAttribute as String, [row] as CFArray
@@ -411,8 +452,10 @@ final class BackgroundRoomOpener: KakaoRoomOpening, @unchecked Sendable {
                 "KakaoTalk did not accept the exact row selection"
             )
         }
-        // The list may have re-sorted since the row was resolved.
-        let matchingRowCount = AXHelpers.matchingRows(in: table, chat: chat).count
+        // The name was unique in the full list a moment ago. A list that
+        // re-sorted since then is caught by the selected row's own name,
+        // which is read again right up to the Return key.
+        let matchingRowCount = 1
         var evidence = entryEvidence(
             row: row, table: table, mainWindow: mainWindow, chat: chat,
             matchingRowCount: matchingRowCount, session: session
@@ -450,7 +493,7 @@ final class BackgroundRoomOpener: KakaoRoomOpening, @unchecked Sendable {
         )
         return RoomEntryEvidence(
             kakaoIsActive: isActive(session),
-            foregroundUnchanged: foregroundIsUnchanged(session),
+            foregroundElsewhere: foregroundIsElsewhere(session),
             focusedWindowIsMain: focusedWindow.map { CFEqual($0, mainWindow) } == true,
             focusedElementIsChatList: focusedElement.map { CFEqual($0, table) } == true,
             matchingRowCount: matchingRowCount,
@@ -462,10 +505,18 @@ final class BackgroundRoomOpener: KakaoRoomOpening, @unchecked Sendable {
 
     private func enter(
         chat: Chat,
+        mainWindow: AXUIElement,
         known: [AXUIElement],
         session: inout Session
     ) throws -> AXUIElement {
-        let before = windowCount(session.processID)
+        // A room that opens on a desktop that is not showing cannot be seen,
+        // moved or closed from here.
+        try requireBackground(session)
+        guard AXHelpers.windows(session.appElement).contains(where: { CFEqual($0, mainWindow) }) else {
+            throw SendUIError.preconditionFailed(
+                "KakaoTalk's Chats window is not on the desktop that is showing"
+            )
+        }
         guard let keyDown = CGEvent(
             keyboardEventSource: nil, virtualKey: Self.returnKey, keyDown: true
         ), let keyUp = CGEvent(
@@ -476,78 +527,119 @@ final class BackgroundRoomOpener: KakaoRoomOpening, @unchecked Sendable {
         keyDown.postToPid(session.processID)
         keyUp.postToPid(session.processID)
 
-        _ = poll(seconds: 3) { self.windowCount(session.processID) > before }
-        if session.stealth { try setHidden(true, session: session) }
-
+        // The room moves to the screen corner the moment it exists.
         var fresh: [AXUIElement] = []
-        let sessionSnapshot = session
-        _ = poll(seconds: 3, interval: 0.005) {
-            // Showing the room un-hides KakaoTalk; hide it again at once.
-            if sessionSnapshot.stealth, !self.isHidden(sessionSnapshot) {
-                _ = AXHelpers.setAttribute(
-                    sessionSnapshot.appElement, kAXHiddenAttribute as String, kCFBooleanTrue
-                )
-            }
-            fresh = AXHelpers.windows(sessionSnapshot.appElement).filter { candidate in
+        var origin: CGPoint?
+        let appElement = session.appElement
+        _ = poll(seconds: 10, interval: 0.001) {
+            fresh = AXHelpers.windows(appElement).filter { candidate in
                 AXHelpers.identifier(candidate) != "Main Window"
                     && !known.contains(where: { CFEqual($0, candidate) })
             }
+            if fresh.count == 1 { origin = AXHelpers.position(fresh[0]) }
+            for window in fresh { self.moveOffScreen(window) }
             return !fresh.isEmpty
         }
         // Any window this step created is closed again unless it is the one
         // exact room.
+        // KakaoTalk fills in a room's title and composer shortly after the
+        // window exists, so the proof is read until it holds.
         session.openedRoom = fresh.first
-        let evidence = OpenedRoomEvidence(
+        session.openedRoomOrigin = origin
+        let sessionSnapshot = session
+        let first = fresh.first
+        var evidence = openedEvidence(fresh, chat: chat, session: sessionSnapshot)
+        if let first {
+            _ = poll(seconds: 3, interval: 0.02) {
+                let current = AXHelpers.windows(appElement).filter { candidate in
+                    AXHelpers.identifier(candidate) != "Main Window"
+                        && !known.contains(where: { CFEqual($0, candidate) })
+                }
+                for window in current where !CFEqual(window, first) {
+                    self.moveOffScreen(window)
+                }
+                // The first new window must stay the only new one.
+                evidence = self.openedEvidence(
+                    current.contains(where: { CFEqual($0, first) }) ? current : [],
+                    chat: chat, session: sessionSnapshot
+                )
+                return BackgroundRoomOpenValidator.isExactOpenedRoom(evidence)
+            }
+        }
+        guard BackgroundRoomOpenValidator.isExactOpenedRoom(evidence), let room = first else {
+            throw SendUIError.preconditionFailed(
+                fresh.isEmpty
+                    ? "KakaoTalk did not open the exact room"
+                    : "KakaoTalk opened a window that is not the exact destination room "
+                        + "(\(BackgroundRoomOpenValidator.describe(evidence)))"
+            )
+        }
+        Self.roomOrigins.remember(origin, for: chat.id)
+        return room
+    }
+
+    private func openedEvidence(
+        _ fresh: [AXUIElement],
+        chat: Chat,
+        session: Session
+    ) -> OpenedRoomEvidence {
+        OpenedRoomEvidence(
             newWindowCount: fresh.count,
             isVerifiedRoom: fresh.first.map(AXHelpers.isVerifiedRoomWindow) == true,
             exactTitle: fresh.first.map { AXHelpers.title($0) == chat.displayName } == true,
             composerCount: fresh.first.map { AXHelpers.composerCandidates(in: $0).count } ?? 0,
             kakaoIsActive: isActive(session),
-            foregroundUnchanged: foregroundIsUnchanged(session)
+            foregroundElsewhere: foregroundIsElsewhere(session)
         )
-        guard BackgroundRoomOpenValidator.isExactOpenedRoom(evidence), let room = fresh.first else {
-            throw SendUIError.preconditionFailed(
-                fresh.isEmpty
-                    ? "KakaoTalk did not open the exact room"
-                    : "KakaoTalk opened a window that is not the exact destination room"
-            )
-        }
-        return room
     }
 
-    /// Put back everything except the opened room: window positions, the
-    /// Chats window this run created, and (on failure) the hidden state.
+    /// Put back everything except the opened room: the Chats window this
+    /// run created is closed, and a KakaoTalk the person had hidden is hidden
+    /// again with its windows where they were.
     private func settle(_ session: inout Session) throws {
-        if session.stealth {
-            if !isHidden(session) { try setHidden(true, session: session) }
-            for parked in session.parked { restore(parked) }
-            session.parked = []
-        }
         if let mainWindow = session.openedMainWindow {
+            moveToUnseenPlace(
+                mainWindow,
+                preferred: session.parked.first(where: { CFEqual($0.window, mainWindow) })?.origin,
+                processID: session.processID
+            )
             try closeWindow(mainWindow, session: session)
             session.openedMainWindow = nil
         }
+        if session.startedHidden {
+            if !isHidden(session) { try setHidden(true, session: session) }
+            for parked in session.parked { restore(parked) }
+        }
+        session.parked = []
     }
 
     private func abandon(_ session: inout Session) {
-        if session.stealth, !isHidden(session) {
-            _ = AXHelpers.setAttribute(
-                session.appElement, kAXHiddenAttribute as String, kCFBooleanTrue
+        if let room = session.openedRoom {
+            moveToUnseenPlace(
+                room, preferred: session.openedRoomOrigin, processID: session.processID
             )
-            _ = poll(seconds: 1) { self.isHidden(session) }
+            try? closeWindow(room, session: session)
         }
-        for parked in session.parked { restore(parked) }
-        session.parked = []
-        for window in [session.openedRoom, session.openedMainWindow].compactMap({ $0 }) {
-            try? closeWindow(window, session: session)
+        if let mainWindow = session.openedMainWindow {
+            moveToUnseenPlace(
+                mainWindow,
+                preferred: session.parked.first(where: { CFEqual($0.window, mainWindow) })?.origin,
+                processID: session.processID
+            )
+            try? closeWindow(mainWindow, session: session)
         }
         session.openedRoom = nil
         session.openedMainWindow = nil
-        if session.stealth, !session.startedHidden {
-            _ = AXHelpers.setAttribute(
-                session.appElement, kAXHiddenAttribute as String, kCFBooleanFalse
-            )
+        if session.startedHidden {
+            if !isHidden(session) {
+                _ = AXHelpers.setAttribute(
+                    session.appElement, kAXHiddenAttribute as String, kCFBooleanTrue
+                )
+                _ = poll(seconds: 1) { self.isHidden(session) }
+            }
+            for parked in session.parked { restore(parked) }
         }
+        session.parked = []
     }
 
     // MARK: - Primitives
@@ -567,20 +659,45 @@ final class BackgroundRoomOpener: KakaoRoomOpening, @unchecked Sendable {
     }
 
     private func park(_ window: AXUIElement, session: inout Session) {
-        guard !session.parked.contains(where: { CFEqual($0.window, window) }),
-              let origin = AXHelpers.position(window) else { return }
-        session.parked.append(ParkedWindow(window: window, origin: origin))
+        guard remember(window, session: &session) else { return }
         moveOffScreen(window)
     }
 
-    /// macOS keeps a sliver of a moved window on screen; the corner below the
-    /// right edge is the least visible place a drawn window can sit.
+    private func remember(_ window: AXUIElement, session: inout Session) -> Bool {
+        guard !session.parked.contains(where: { CFEqual($0.window, window) }),
+              let origin = AXHelpers.position(window) else { return false }
+        session.parked.append(ParkedWindow(window: window, origin: origin))
+        return true
+    }
+
+    /// Shows a hidden KakaoTalk with its windows at the screen corner. A
+    /// position set while hidden is re-constrained to the screen when the
+    /// window comes back, so each window is moved right after it is shown.
+    private func showParked(_ windows: [AXUIElement], session: inout Session) throws {
+        for window in windows { _ = remember(window, session: &session) }
+        let parked = session.parked
+        let snapshot = session
+        guard AXHelpers.setAttribute(
+            session.appElement, kAXHiddenAttribute as String, kCFBooleanFalse
+        ), poll(seconds: 1.5, interval: 0.001, condition: {
+            for item in parked { self.moveOffScreen(item.window) }
+            return !self.isHidden(snapshot)
+        }) else {
+            throw SendUIError.preconditionFailed("KakaoTalk could not be shown again")
+        }
+        for item in parked { moveOffScreen(item.window) }
+    }
+
+    /// macOS pulls a window back when it would leave the screen entirely.
+    /// The farthest it accepts is one pixel column at the right edge of the
+    /// rightmost display, 32 points above the bottom of its visible area.
     private func moveOffScreen(_ window: AXUIElement) {
         var corner = CGPoint(x: 5_000, y: 5_000)
-        if let screen = NSScreen.screens.first {
+        if let primary = NSScreen.screens.first,
+           let rightmost = NSScreen.screens.max(by: { $0.frame.maxX < $1.frame.maxX }) {
             corner = CGPoint(
-                x: screen.frame.maxX - 40,
-                y: screen.frame.height - screen.visibleFrame.minY - 32
+                x: rightmost.frame.maxX - 1,
+                y: primary.frame.height - rightmost.visibleFrame.minY - 32
             )
         }
         if let value = AXValueCreate(.cgPoint, &corner) {
@@ -615,11 +732,30 @@ final class BackgroundRoomOpener: KakaoRoomOpening, @unchecked Sendable {
                 "KakaoTalk's process identity changed during room opening"
             )
         }
-        guard !isActive(session), foregroundIsUnchanged(session) else {
+        guard !isActive(session), foregroundIsElsewhere(session) else {
             throw SendUIError.preconditionFailed(
-                "The foreground application changed during room opening"
+                "KakaoTalk came to the foreground during room opening"
             )
         }
+        guard !fullScreenIsInUse() else {
+            throw SendUIError.preconditionFailed(Self.fullScreenRefusal)
+        }
+    }
+
+    private static let fullScreenRefusal =
+        "A full-screen application is in use; a new KakaoTalk window would pull "
+        + "its desktop forward. Retry while a regular desktop is showing"
+
+    /// A window created or shown while a full-screen application is in use
+    /// makes macOS switch to the desktop that holds it.
+    private func fullScreenIsInUse() -> Bool {
+        guard let front = NSWorkspace.shared.frontmostApplication?.processIdentifier else {
+            return false
+        }
+        guard let window = AXHelpers.element(
+            AXUIElementCreateApplication(front), kAXFocusedWindowAttribute as String
+        ) else { return false }
+        return AXHelpers.bool(window, "AXFullScreen") == true
     }
 
     private func current(_ session: Session) -> NSRunningApplication? {
@@ -640,56 +776,82 @@ final class BackgroundRoomOpener: KakaoRoomOpening, @unchecked Sendable {
         current(session)?.isHidden == true
     }
 
-    private func foregroundIsUnchanged(_ session: Session) -> Bool {
-        NSWorkspace.shared.frontmostApplication?.processIdentifier == session.foregroundProcessID
-    }
-
-    private func windowDescriptions(_ processID: pid_t, onScreenOnly: Bool) -> [[String: Any]] {
-        let options: CGWindowListOption = onScreenOnly ? [.optionOnScreenOnly] : [.optionAll]
-        let all = CGWindowListCopyWindowInfo(options, kCGNullWindowID) as? [[String: Any]] ?? []
-        return all.filter { window in
-            (window[kCGWindowOwnerPID as String] as? pid_t) == processID
-                && (window[kCGWindowLayer as String] as? Int) == 0
+    /// The person may switch between other applications while a room opens;
+    /// only KakaoTalk itself must stay out of the foreground.
+    private func foregroundIsElsewhere(_ session: Session) -> Bool {
+        guard let front = NSWorkspace.shared.frontmostApplication?.processIdentifier else {
+            return false
         }
+        return front != session.processID
     }
 
-    /// True when some part of a KakaoTalk window is drawn on a display: on
-    /// screen and not completely covered by the windows in front of it.
-    private func hasExposedWindow(_ processID: pid_t) -> Bool {
-        var displayCount: UInt32 = 0
-        CGGetActiveDisplayList(0, nil, &displayCount)
-        var displayIDs = [CGDirectDisplayID](repeating: 0, count: Int(displayCount))
-        CGGetActiveDisplayList(displayCount, &displayIDs, &displayCount)
-        let displays = displayIDs.prefix(Int(displayCount)).map { CGDisplayBounds($0) }
+    /// KakaoTalk remembers where a window closed and opens it there next
+    /// time. Before closing, a parked window moves to a place where nothing
+    /// drawn can be seen: its own place when other applications' windows
+    /// cover that completely, otherwise the middle of the largest window in
+    /// front that can hold it. With no such place it closes at the corner.
+    private func moveToUnseenPlace(
+        _ window: AXUIElement,
+        preferred: CGPoint?,
+        processID: pid_t
+    ) {
+        guard let size = AXHelpers.rect(window)?.size else { return }
+        let covers = opaqueWindowsInFront(of: processID)
+        var target: CGPoint?
+        if let preferred,
+           BackgroundRoomOpenValidator.isCovered(
+               CGRect(origin: preferred, size: size), by: covers
+           ) {
+            target = preferred
+        } else if let host = covers
+            .filter({ $0.width >= size.width && $0.height >= size.height })
+            .max(by: { $0.width * $0.height < $1.width * $1.height }) {
+            target = CGPoint(
+                x: (host.midX - size.width / 2).rounded(),
+                y: (host.midY - size.height / 2).rounded()
+            )
+        }
+        guard let target else { return }
+        // KakaoTalk applies a move a moment after accepting it. A window that
+        // does not arrive goes back to the corner instead of closing wherever
+        // it stopped.
+        let destination = ParkedWindow(window: window, origin: target)
+        let arrived = poll(seconds: 0.5, interval: 0.005) {
+            self.restore(destination)
+            guard let now = AXHelpers.position(window) else { return false }
+            return abs(now.x - target.x) < 1 && abs(now.y - target.y) < 1
+        }
+        if !arrived { moveOffScreen(window) }
+    }
 
+    /// The on-screen parts of other applications' opaque windows that are in
+    /// front of every KakaoTalk window.
+    private func opaqueWindowsInFront(of processID: pid_t) -> [CGRect] {
+        guard let primary = NSScreen.screens.first else { return [] }
+        let visible = CGRect(
+            x: primary.visibleFrame.minX,
+            y: primary.frame.height - primary.visibleFrame.maxY,
+            width: primary.visibleFrame.width,
+            height: primary.visibleFrame.height
+        )
         let options: CGWindowListOption = [.optionOnScreenOnly, .excludeDesktopElements]
         let frontToBack = CGWindowListCopyWindowInfo(options, kCGNullWindowID)
             as? [[String: Any]] ?? []
-        var inFront: [CGRect] = []
+        var covers: [CGRect] = []
         for window in frontToBack {
             guard (window[kCGWindowLayer as String] as? Int) == 0,
-                  (window[kCGWindowAlpha as String] as? Double ?? 1) > 0,
                   let rawBounds = window[kCGWindowBounds as String] as? NSDictionary,
                   let bounds = CGRect(dictionaryRepresentation: rawBounds as CFDictionary) else {
                 continue
             }
-            if (window[kCGWindowOwnerPID as String] as? pid_t) == processID {
-                let drawn = displays.map { bounds.intersection($0) }.filter {
-                    !$0.isNull && $0.width >= 1 && $0.height >= 1
-                }
-                if drawn.contains(where: {
-                    !BackgroundRoomOpenValidator.isCovered($0, by: inFront)
-                }) {
-                    return true
-                }
+            if (window[kCGWindowOwnerPID as String] as? pid_t) == processID { break }
+            let shown = bounds.intersection(visible)
+            if (window[kCGWindowAlpha as String] as? Double ?? 0) >= 1,
+               !shown.isNull, shown.width > 0, shown.height > 0 {
+                covers.append(shown)
             }
-            inFront.append(bounds)
         }
-        return false
-    }
-
-    private func windowCount(_ processID: pid_t) -> Int {
-        windowDescriptions(processID, onScreenOnly: false).count
+        return covers
     }
 
     private func poll(

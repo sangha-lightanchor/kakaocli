@@ -10,20 +10,33 @@
   KakaoTalk's only keyboard target, delivers one Return key to the KakaoTalk
   process, and verifies the one new exact-title room window. Owner decision,
   2026-12-02 ("stay in the background, no foreground").
-- When KakaoTalk has no window on screen, the opener hides the application as
-  soon as a window is created, so the room is never drawn; reading, composing,
-  the Send control and closing all work on a hidden application. Windows that
-  must be visible for the Return step are parked at the screen corner and put
-  back afterwards. `open` reports `hid_application=true` in that case, and
-  `close --unhide` (or `send --open-if-needed`) shows KakaoTalk again.
+- Every window the opener creates (the room, and the Chats window when it was
+  closed) is moved to the screen corner the moment it exists, where one pixel
+  column stays on screen. KakaoTalk reopens a window where it last closed, so
+  just before closing, the window moves to a place nothing drawn can be seen:
+  its own place when other applications' windows cover that completely,
+  otherwise the middle of the largest window in front that can hold it, and
+  the corner when there is none. Measured on KakaoTalk 26.10: a new window is
+  at its remembered place for about 20 to 60 ms, behind the windows of the
+  application in use; after one run that place is a covered one.
+- KakaoTalk is never hidden by the opener: showing it again redraws every
+  window, and a hidden run ended with KakaoTalk in the foreground. A
+  KakaoTalk the person had hidden is shown only with every window parked, and
+  is hidden again afterwards.
+- The person may switch between other applications while a room opens; only
+  KakaoTalk itself coming to the foreground stops the run. The opener refuses
+  while a full-screen application is in use, because a window created then
+  makes macOS switch desktops, and it sends the Return key only while the
+  Chats window is on the desktop that is showing.
 - `send --open-if-needed` opens the room, runs the unchanged binding, composer,
   Send-control and database-confirmation checks, then closes the room it
-  opened (only while its composer is empty) and restores the hidden state.
-  Plain `send` is unchanged and returns `needs_user_open` for a closed room.
-- The opener refuses to run while KakaoTalk is the application in use, never
-  activates it, never shows a context menu, and never posts mouse events.
-  Showing a row's context menu is prohibited everywhere: the menu is drawn on
-  screen even for a hidden application and can receive a stray click.
+  opened (only while its composer is empty). Plain `send` is unchanged and
+  returns `needs_user_open` for a closed room.
+- The opener refuses to run while KakaoTalk is the application in use, a
+  full-screen application is in use, or the screen is locked. It never
+  activates KakaoTalk, never shows a context menu,
+  and never posts mouse events. Showing a row's context menu is prohibited
+  everywhere: the menu is drawn on screen and can receive a stray click.
 - Support the KakaoTalk 26.10 room window (`_NS:463`, voice and video call
   chrome, member-count button, optional update badge) next to the earlier
   layouts, and accept the dialog subrole a hidden application reports for its
@@ -31,8 +44,8 @@
 - Source guards confine keyboard delivery, focus, selection and generic
   attribute mutation to `BackgroundRoomOpener.swift`; tests prove `send` never
   calls the opener.
-- Local service protocol 3 adds `open_v1` and `finish_open_v1`; restart a
-  running service.
+- Local service protocol 3 adds `open_v1` and `close_v1`; restart a running
+  service.
 
 ## 1.1.1 — Durable log-ID confirmation
 

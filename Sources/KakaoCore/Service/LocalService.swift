@@ -16,8 +16,6 @@ public struct LocalServiceRequest: Codable, Sendable {
     public let since: Date?
     public let destination: SendDestination?
     public let sendRequest: SendRequest?
-    public let closeRoom: Bool?
-    public let unhide: Bool?
 
     public init(
         method: String,
@@ -26,9 +24,7 @@ public struct LocalServiceRequest: Codable, Sendable {
         chatID: ChatID? = nil,
         since: Date? = nil,
         destination: SendDestination? = nil,
-        sendRequest: SendRequest? = nil,
-        closeRoom: Bool? = nil,
-        unhide: Bool? = nil
+        sendRequest: SendRequest? = nil
     ) {
         self.method = method
         self.search = search
@@ -37,8 +33,6 @@ public struct LocalServiceRequest: Codable, Sendable {
         self.since = since
         self.destination = destination
         self.sendRequest = sendRequest
-        self.closeRoom = closeRoom
-        self.unhide = unhide
     }
 }
 
@@ -224,16 +218,12 @@ public final class LocalServiceServer: @unchecked Sendable {
                 throw KakaoClientError.invalidRequest("Service room-opening request is missing its destination")
             }
             payload = try encoder.encode(try await client.open(destination: destination))
-        case "finish_open_v1":
+        case "close_v1":
             guard let destination = request.destination else {
                 throw KakaoClientError.invalidRequest("Service room-closing request is missing its destination")
             }
-            try await client.finishOpen(
-                destination: destination,
-                closeRoom: request.closeRoom ?? false,
-                unhide: request.unhide ?? false
-            )
-            payload = try encoder.encode(["finished": true])
+            try await client.closeOpened(destination: destination)
+            payload = try encoder.encode(["closed": true])
         case "archive_status":
             payload = try encoder.encode(try await client.archiveStatus())
         default:

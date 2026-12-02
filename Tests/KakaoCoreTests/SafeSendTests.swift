@@ -537,14 +537,13 @@ struct SafeSendTests {
         #expect(ui.calls == 0)
     }
 
-    @Test("explicit open reports a hidden KakaoTalk and finish reaches only the opener")
-    func explicitOpenReportsHiddenApplication() throws {
+    @Test("closing an opened room reaches only the opener")
+    func closingOpenedRoomReachesOnlyTheOpener() throws {
         let state = MockState()
         let ui = MockUI()
         ui.prepareError = .needsUserOpen("closed")
         let opener = MockOpener()
         opener.status = .opened
-        opener.hidApplication = true
         let coordinator = SafeSendCoordinator(
             database: MockDatabase(chat: target),
             state: state,
@@ -557,13 +556,9 @@ struct SafeSendTests {
         )
 
         let receipt = try coordinator.open(.chatID(target.id))
-        #expect(receipt == RoomWarmupReceipt(
-            chatID: target.id, status: .opened, hidApplication: true
-        ))
-        try coordinator.finishOpen(.chatID(target.id), closeRoom: true, unhide: true)
-        #expect(opener.finishCalls.count == 1)
-        #expect(opener.finishCalls.first?.closeRoom == true)
-        #expect(opener.finishCalls.first?.unhide == true)
+        #expect(receipt == RoomWarmupReceipt(chatID: target.id, status: .opened))
+        try coordinator.closeOpened(.chatID(target.id))
+        #expect(opener.closeCalls == 1)
         #expect(ui.calls == 0)
         #expect(state.attemptCount == 0)
 
@@ -571,17 +566,8 @@ struct SafeSendTests {
         #expect(throws: KakaoClientError.uiPrecondition(
             "The room holds unsent text and was left open for inspection"
         )) {
-            try coordinator.finishOpen(.chatID(target.id), closeRoom: true, unhide: false)
+            try coordinator.closeOpened(.chatID(target.id))
         }
-    }
-
-    @Test("room receipts decode without the hidden-application field")
-    func roomReceiptDecodesLegacyPayload() throws {
-        let decoder = JSONDecoder()
-        let legacy = Data(#"{"chatID":7,"status":"opened"}"#.utf8)
-        let receipt = try decoder.decode(RoomWarmupReceipt.self, from: legacy)
-        #expect(receipt.hidApplication == false)
-        #expect(receipt.status == .opened)
     }
 
     @Test("send never opens a closed room by itself")
@@ -1314,16 +1300,15 @@ private final class MockUI: KakaoSendUI, KakaoRoomPreparing,
 private final class MockOpener: KakaoRoomOpening, @unchecked Sendable {
     var calls = 0
     var status: RoomWarmupStatus = .alreadyOpen
-    var hidApplication = false
     var error: SendUIError?
-    var finishCalls: [(closeRoom: Bool, unhide: Bool)] = []
-    func open(chat: Chat) throws -> RoomOpenOutcome {
+    var closeCalls = 0
+    func open(chat: Chat) throws -> RoomWarmupStatus {
         calls += 1
         if let error { throw error }
-        return RoomOpenOutcome(status: status, hidApplication: hidApplication)
+        return status
     }
-    func finish(chat: Chat, closeRoom: Bool, unhide: Bool) throws {
-        finishCalls.append((closeRoom, unhide))
+    func close(chat: Chat) throws {
+        closeCalls += 1
         if let error { throw error }
     }
 }

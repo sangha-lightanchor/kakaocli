@@ -24,16 +24,19 @@ printf '%s' 'self-chat test' | \
 ```
 
 To open a closed room without composing or sending (KakaoTalk stays in the
-background and is hidden while it has nothing on screen):
+background; the room window sits at the screen corner, not where the person
+is working):
 
 ```bash
 kakaocli open --chat-id 123456 --json
-kakaocli close --chat-id 123456 --unhide   # when open reported hid_application
+kakaocli close --chat-id 123456
 ```
 
 Or do it all in the send: add `--open-if-needed` to `kakaocli send`; it opens
-the room in the background, sends, and closes the room it opened. It fails
-while KakaoTalk is the application in use; retry later.
+the room in the background, sends, and closes the room it opened. Prefer this
+form. It fails, without sending, while KakaoTalk is the application in use, a
+full-screen application is in use, or the screen is locked; retry later with
+the same request ID.
 
 To verify a room is already open without composing or sending:
 
